@@ -12,8 +12,8 @@ namespace FailCake.VMF
 {
     internal class VMFVariable
     {
-        public string name { get; set; }
-        public object value { get; set; }
+        public string name;
+        public object value;
 
         public override string ToString() {
             if (this.value is not VMFDataBlock block) return $"{this.name}";
@@ -23,41 +23,31 @@ namespace FailCake.VMF
 
     internal class VMFDataBlock
     {
-        public string ID;
+        public string id;
         public List<VMFVariable> variables = new List<VMFVariable>();
 
-        public void Add(string? name, object value)
-        {
+        public void Add(string? name, object value) {
             if (value != null)
             {
                 this.variables.Add(new VMFVariable { name = name, value = value });
             }
         }
 
-        public object? GetSingle(string key)
-        {
-            if (string.IsNullOrEmpty(key))
-            {
-                return null;
-            }
-
+        // TODO: Replace with ZLINQ
+        public object? Get(string key) {
+            if (string.IsNullOrEmpty(key)) return null;
             return this.variables.Find(x => x.name == key)?.value;
         }
 
-        public T[] GetAll<T>()
-        {
+        public T[] GetAll<T>() {
             return this.variables
                 .Select(x => x.value)
                 .OfType<T>()
                 .ToArray();
         }
 
-        public string[] GetAllString(string key)
-        {
-            if (string.IsNullOrEmpty(key))
-            {
-                return System.Array.Empty<string>();
-            }
+        public string[] GetStrings(string key) {
+            if (string.IsNullOrEmpty(key)) return Array.Empty<string>();
 
             return this.variables
                 .FindAll(x => x.name == key)
@@ -66,12 +56,8 @@ namespace FailCake.VMF
                 .ToArray();
         }
 
-        public VMFDataBlock[] GetAllBlocks(string key)
-        {
-            if (string.IsNullOrEmpty(key))
-            {
-                return System.Array.Empty<VMFDataBlock>();
-            }
+        public VMFDataBlock[] GetBlocks(string key) {
+            if (string.IsNullOrEmpty(key)) return Array.Empty<VMFDataBlock>();
 
             return this.variables
                 .FindAll(x => x.name == key)
@@ -80,37 +66,29 @@ namespace FailCake.VMF
                 .ToArray();
         }
 
-        public override string ToString()
-        {
-            return $"{this.ID}[{this.variables.Count}]";
+        public override string ToString() {
+            return $"{this.id}[{this.variables.Count}]";
         }
     }
 
     internal static class VMFReader
     {
-        public static VMFDataBlock ReadBlockNamed(StreamReader reader)
-        {
-            if (reader == null || reader.EndOfStream)
-            {
-                return null;
-            }
+        public static VMFDataBlock Read(StreamReader reader) {
+            if (reader == null || reader.EndOfStream) return null;
 
             string? name = reader.ReadLine()?.Trim();
-            if (string.IsNullOrEmpty(name))
-            {
-                return null;
-            }
+            if (string.IsNullOrEmpty(name)) return null;
 
             try
             {
                 VMFDataBlock block = VMFReader.ReadBlock(reader);
                 if (block != null)
                 {
-                    block.ID = name;
+                    block.id = name;
                 }
                 return block;
             }
-            catch (System.Exception ex)
+            catch (Exception ex)
             {
                 Debug.LogError($"Error reading VMF block '{name}': {ex.Message}");
                 return null;
@@ -119,46 +97,31 @@ namespace FailCake.VMF
 
         #region PRIVATE
 
-        private static VMFDataBlock ReadBlock(StreamReader reader, bool skipBlockCheck = false)
-        {
-            if (reader == null || reader.EndOfStream)
+        private static VMFDataBlock ReadBlock(StreamReader reader, bool skipBrace = false) {
+            if (reader == null || reader.EndOfStream) return null;
+
+            if (!skipBrace)
             {
-                return null;
+                string? start = reader.ReadLine()?.Trim();
+                
+                if (string.IsNullOrEmpty(start)) throw new UnityException("Invalid VMF block! Missing '{'");
+                if (start != "{") throw new UnityException($"Invalid VMF block! Expected '{{', got '{start}'");
             }
 
-            // Check for opening brace if this is a new block
-            if (!skipBlockCheck)
-            {
-                string? blockStart = reader.ReadLine()?.Trim();
-                if (string.IsNullOrEmpty(blockStart))
-                {
-                    throw new UnityException("Malformed VMF block: EOF reached while expecting opening brace");
-                }
-                if (blockStart != "{")
-                {
-                    throw new UnityException($"Malformed VMF block: Expected '{{' but found '{blockStart}'");
-                }
-            }
-
-            VMFDataBlock mainDataBlock = new VMFDataBlock();
-            List<VMFDataBlock> stack = new List<VMFDataBlock> { mainDataBlock };
+            VMFDataBlock root = new VMFDataBlock();
+            List<VMFDataBlock> stack = new List<VMFDataBlock> { root };
 
             try
             {
                 do
                 {
-                    if (reader.EndOfStream)
-                    {
-                        throw new UnityException("Malformed VMF block: EOF reached while parsing");
-                    }
-
+                    if (reader.EndOfStream) 
+                        throw new UnityException("Invalid VMF block! File is truncated");
+                    
                     string? line = reader.ReadLine()?.Trim();
-
-                    // Handle different line types
-                    if (line == null)
-                    {
-                        throw new UnityException("Malformed VMF block: Unexpected EOF");
-                    }
+                    
+                    if (line == null) 
+                        throw new UnityException("Invalid VMF block! File is truncated");
 
                     if (line == "}")
                     {
@@ -166,98 +129,89 @@ namespace FailCake.VMF
                         {
                             stack.RemoveAt(stack.Count - 1);
                         }
+                        
                         continue;
                     }
 
                     if (line == "{")
                     {
-                        VMFDataBlock anonymousBlock = new VMFDataBlock();
-                        stack[^1].Add(null, anonymousBlock);
-                        stack.Add(anonymousBlock);
+                        VMFDataBlock block = new VMFDataBlock();
+                        
+                        stack[^1].Add(null, block);
+                        stack.Add(block);
+                        
                         continue;
                     }
 
-                    // Skip empty lines
-                    if (string.IsNullOrWhiteSpace(line))
-                    {
-                        continue;
-                    }
+                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith("//", StringComparison.Ordinal)) continue;
 
-                    // Skip comments
-                    if (line.StartsWith("//", StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    // Parse key-value pairs or named blocks
                     if (line.StartsWith('"'))
                     {
-                        VMFReader.ParseKeyValuePair(line, stack[^1]);
+                        VMFReader.ParseVariable(line, stack[^1]);
                     }
                     else
                     {
-                        VMFReader.ParseNamedBlock(line, reader, stack[^1]);
+                        VMFReader.ParseBlock(line, reader, stack[^1]);
                     }
-                } while (stack.Any());
+                    
+                } 
+                    while (stack.Any());
             }
-            catch (System.Exception ex)
+            catch (Exception ex)
             {
                 Debug.LogError($"Error parsing VMF block: {ex.Message}");
                 throw;
             }
 
-            return mainDataBlock;
+            return root;
         }
 
-        private static void ParseKeyValuePair(string line, VMFDataBlock currentBlock)
-        {
+        private static void ParseVariable(string line, VMFDataBlock block) {
             try
             {
-                int secondQuoteIndex = line.IndexOf('"', 1);
-                if (secondQuoteIndex == -1)
+                int end = line.IndexOf('"', 1);
+                if (end == -1)
                 {
-                    Debug.LogWarning($"Malformed key-value pair: {line}");
+                    Debug.LogWarning($"Invalid variable '{line}'");
                     return;
                 }
 
-                string name = line.Substring(1, secondQuoteIndex - 1); // Extract key without quotes
-                string value = line.Substring(secondQuoteIndex + 1).Trim();
+                string name = line.Substring(1, end - 1);
+                string value = line.Substring(end + 1).Trim();
 
-                // Remove quotes from value if present
                 if (value.StartsWith('"') && value.EndsWith('"') && value.Length >= 2)
                 {
                     value = value.Substring(1, value.Length - 2);
                 }
 
-                currentBlock.Add(name, value);
+                block.Add(name, value);
             }
-            catch (System.Exception ex)
+            catch (Exception ex)
             {
-                Debug.LogError($"Error parsing key-value pair '{line}': {ex.Message}");
+                Debug.LogError($"Error parsing variable '{line}': {ex.Message}");
             }
         }
 
-        private static void ParseNamedBlock(string blockName, StreamReader reader, VMFDataBlock currentBlock)
-        {
+        private static void ParseBlock(string name, StreamReader reader, VMFDataBlock parent) {
             try
             {
-                string? nextLine = reader.ReadLine()?.Trim();
-                if (nextLine == "{")
+                string? line = reader.ReadLine()?.Trim();
+                if (line == "{")
                 {
-                    VMFDataBlock namedBlock = VMFReader.ReadBlock(reader, true);
-                    if (namedBlock != null)
+                    VMFDataBlock block = VMFReader.ReadBlock(reader, true);
+                    if (block != null)
                     {
-                        currentBlock.Add(blockName, namedBlock);
+                        parent.Add(name, block);
                     }
                 }
                 else
                 {
-                    throw new UnityException($"Expected '{{' after block name '{blockName}', but found '{nextLine}'");
+                    throw new UnityException($"Invalid VMF block '{name}'! Expected '{{', got '{line}'");
                 }
             }
-            catch (System.Exception ex)
+            catch (Exception ex)
             {
-                Debug.LogError($"Error parsing named block '{blockName}': {ex.Message}");
+                Debug.LogError($"Error parsing block '{name}': {ex.Message}");
                 throw;
             }
         }

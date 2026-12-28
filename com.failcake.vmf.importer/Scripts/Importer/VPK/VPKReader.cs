@@ -12,17 +12,19 @@ using Object = UnityEngine.Object;
 namespace FailCake.VMF
 {
     #if UNITY_EDITOR
+    // Based on https://developer.valvesoftware.com/wiki/VPK_(file_format)
     internal class VPKReader
     {
         private const uint VPK_SIGNATURE = 0x55AA1234;
         private const uint VPK_VERSION1 = 1;
         private const uint VPK_VERSION2 = 2;
-        private const ushort TERMINATOR = 0xFFFF;
 
         private string _vpkPath;
         private string _vpkBaseName;
+
         private uint _version;
         private uint _treeSize;
+
         private uint _fileDataSectionSize;
         private uint _archiveMD5SectionSize;
         private uint _otherMD5SectionSize;
@@ -32,57 +34,53 @@ namespace FailCake.VMF
         private uint _fileDataStart;
 
         private readonly Dictionary<string, EntryInfo> _fileEntries = new Dictionary<string, EntryInfo>(StringComparer.OrdinalIgnoreCase);
-
         private readonly Dictionary<string, Texture2D> _textureCache = new Dictionary<string, Texture2D>(StringComparer.OrdinalIgnoreCase);
 
         public class EntryInfo
         {
-            public string Path;
-            public string Filename;
-            public string Extension;
-            public ushort ArchiveIndex;
-            public uint EntryOffset;
-            public uint EntryLength;
-            public ushort Preload;
-            public byte[] PreloadData;
-            public uint CRC;
+            public string path;
+            public string filename;
+            public string extension;
 
-            public string GetFullPath() {
-                return this.Path + "/" + this.Filename + "." + this.Extension;
+            public ushort archive;
+
+            public uint offset;
+            public uint size;
+
+            public ushort preloadSize;
+            public byte[] preload;
+            public uint crc;
+
+            public string GetPath() {
+                return this.path + "/" + this.filename + "." + this.extension;
             }
         }
 
-        public bool Open(string vpkPath) {
-            if (string.IsNullOrEmpty(vpkPath))
-            {
-                Debug.LogError("VPK path cannot be null or empty");
+        public bool Open(string path) {
+            if (string.IsNullOrEmpty(path)) {
+                Debug.LogError("VPK path cannot be empty");
                 return false;
             }
 
-            try
-            {
-                if (!File.Exists(vpkPath))
-                {
-                    Debug.LogError($"VPK file not found: {vpkPath}");
+            try {
+                if (!File.Exists(path)) {
+                    Debug.LogError($"VPK '{path}' not found!");
                     return false;
                 }
 
-                this._vpkPath = vpkPath;
+                this._vpkPath = path;
 
-                string fileName = Path.GetFileNameWithoutExtension(vpkPath);
-                this._vpkBaseName = fileName.EndsWith("_dir", StringComparison.OrdinalIgnoreCase)
-                    ? fileName.Substring(0, fileName.Length - 4)
-                    : fileName;
+                string name = Path.GetFileNameWithoutExtension(path);
+                this._vpkBaseName = name.EndsWith("_dir", StringComparison.OrdinalIgnoreCase)
+                    ? name.Substring(0, name.Length - 4)
+                    : name;
 
-                using (FileStream stream = new FileStream(vpkPath, FileMode.Open, FileAccess.Read, FileShare.Read, 8192,
-                           FileOptions.SequentialScan))
-                {
-                    using (BinaryReader reader = new BinaryReader(stream))
-                    {
-                        if (!this.ReadVPKHeader(reader)) return false;
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.SequentialScan)) {
+                    using (BinaryReader reader = new BinaryReader(stream)) {
+                        if (!this.ReadHeader(reader)) return false;
                         stream.Position = this._treeStart;
 
-                        this.ReadDirectoryTree(reader);
+                        this.ReadTree(reader);
                     }
                 }
 
@@ -90,18 +88,18 @@ namespace FailCake.VMF
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error initializing VPK reader for '{vpkPath}': {ex.Message}");
+                Debug.LogError($"Error opening VPK '{path}': {ex.Message}");
                 return false;
             }
         }
 
-        private bool ReadVPKHeader(BinaryReader reader) {
+        private bool ReadHeader(BinaryReader reader) {
             try
             {
                 uint signature = reader.ReadUInt32();
                 if (signature != VPKReader.VPK_SIGNATURE)
                 {
-                    Debug.LogError($"Invalid VPK signature: 0x{signature:X8}, expected 0x{VPKReader.VPK_SIGNATURE:X8}");
+                    Debug.LogError($"Invalid VPK '{this._vpkPath}', bad signature 0x{signature:X8}");
                     return false;
                 }
 
@@ -110,7 +108,7 @@ namespace FailCake.VMF
 
                 if (this._treeSize == 0)
                 {
-                    Debug.LogError("VPK has zero tree size - invalid file");
+                    Debug.LogError($"Invalid VPK '{this._vpkPath}', file tree is empty");
                     return false;
                 }
 
@@ -128,7 +126,7 @@ namespace FailCake.VMF
                 }
                 else if (this._version != VPKReader.VPK_VERSION1)
                 {
-                    Debug.LogError($"Unsupported VPK version: {this._version}");
+                    Debug.LogError($"Invalid VPK '{this._vpkPath}', version {this._version} is not supported");
                     return false;
                 }
 
@@ -136,35 +134,35 @@ namespace FailCake.VMF
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error reading VPK header: {ex.Message}");
+                Debug.LogError($"Error reading VPK header '{this._vpkPath}': {ex.Message}");
                 return false;
             }
         }
 
-        public EntryInfo GetFile(string filePath) {
-            if (string.IsNullOrEmpty(filePath)) return null;
-            filePath = filePath.ToLowerInvariant().Replace('\\', '/').TrimStart('/');
+        public EntryInfo GetEntry(string path) {
+            if (string.IsNullOrEmpty(path)) return null;
+            path = path.ToLowerInvariant().Replace('\\', '/').TrimStart('/');
 
-            if (this._fileEntries.TryGetValue(filePath, out EntryInfo directMatch)) return directMatch; // CACHE
-            return this.FindFileWithFallbacks(filePath);
+            if (this._fileEntries.TryGetValue(path, out EntryInfo entry)) return entry; // CACHE
+            return this.FindEntry(path);
         }
 
-        private EntryInfo FindFileWithFallbacks(string normalizedPath) {
-            if (!normalizedPath.EndsWith(".vtf", StringComparison.Ordinal))
+        private EntryInfo FindEntry(string path) {
+            if (!path.EndsWith(".vtf", StringComparison.Ordinal))
             {
-                string vtfPath = normalizedPath + ".vtf";
-                if (this._fileEntries.TryGetValue(vtfPath, out EntryInfo vtfMatch)) return vtfMatch;
+                string vtfPath = path + ".vtf";
+                if (this._fileEntries.TryGetValue(vtfPath, out EntryInfo entry)) return entry;
             }
 
-            if (!normalizedPath.StartsWith("materials/", StringComparison.Ordinal))
+            if (!path.StartsWith("materials/", StringComparison.Ordinal))
             {
-                string materialsPath = "materials/" + normalizedPath;
-                if (this._fileEntries.TryGetValue(materialsPath, out EntryInfo materialsMatch)) return materialsMatch;
+                string fullPath = "materials/" + path;
+                if (this._fileEntries.TryGetValue(fullPath, out EntryInfo entry)) return entry;
 
-                if (!materialsPath.EndsWith(".vtf", StringComparison.Ordinal))
+                if (!fullPath.EndsWith(".vtf", StringComparison.Ordinal))
                 {
-                    string materialsVtfPath = materialsPath + ".vtf";
-                    if (this._fileEntries.TryGetValue(materialsVtfPath, out EntryInfo materialsVtfMatch)) return materialsVtfMatch;
+                    string vtfPath = fullPath + ".vtf";
+                    if (this._fileEntries.TryGetValue(vtfPath, out EntryInfo vtfEntry)) return vtfEntry;
                 }
             }
 
@@ -174,26 +172,26 @@ namespace FailCake.VMF
         public Texture2D LoadTexture(EntryInfo entry) {
             if (entry == null) return this.GetErrorTexture();
 
-            string path = entry.GetFullPath();
-            if (this._textureCache.TryGetValue(path, out Texture2D cachedTexture))
+            string path = entry.GetPath();
+            if (this._textureCache.TryGetValue(path, out Texture2D cached))
             {
-                if (cachedTexture) return cachedTexture;
+                if (cached) return cached;
                 this._textureCache.Remove(path);
             }
 
             try
             {
-                byte[] fileData = this.ExtractFile(path);
-                if (fileData is not { Length: > 0 })
+                byte[] data = this.ReadFile(path);
+                if (data is not { Length: > 0 })
                 {
-                    Debug.LogError($"VTF file is empty or could not be extracted: {path}");
+                    Debug.LogError($"Failed to read VTF '{path}', empty file?");
                     return this.GetErrorTexture();
                 }
 
-                Texture2D texture = this.LoadVTFTexture(path, fileData);
+                Texture2D texture = this.ParseVTF(path, data);
                 if (!texture)
                 {
-                    Debug.LogError($"Failed to parse VTF texture: {path}");
+                    Debug.LogError($"Failed to parse VTF '{path}'");
                     return this.GetErrorTexture();
                 }
 
@@ -205,152 +203,152 @@ namespace FailCake.VMF
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error loading VTF texture '{path}': {ex.Message}");
+                Debug.LogError($"Error loading VTF '{path}': {ex.Message}");
                 return this.GetErrorTexture();
             }
         }
 
-        public Texture2D LoadTexture(string texturePath) {
-            if (string.IsNullOrEmpty(texturePath)) return this.GetErrorTexture();
+        public Texture2D LoadTexture(string path) {
+            if (string.IsNullOrEmpty(path)) return this.GetErrorTexture();
 
-            EntryInfo entry = this.GetFile(texturePath);
+            EntryInfo entry = this.GetEntry(path);
             if (entry != null) return this.LoadTexture(entry);
 
-            Debug.LogError($"VTF texture not found in VPK: '{texturePath}'");
+            Debug.LogError($"VTF '{path}' not found!");
             return this.GetErrorTexture();
         }
 
-        private byte[] ExtractFile(string filePath) {
-            if (string.IsNullOrEmpty(filePath)) return null;
+        private byte[] ReadFile(string path) {
+            if (string.IsNullOrEmpty(path)) return null;
 
-            string normalizedPath = filePath.ToLowerInvariant();
-            if (!this._fileEntries.TryGetValue(normalizedPath, out EntryInfo entry))
+            string fixedPath = path.ToLowerInvariant();
+            if (!this._fileEntries.TryGetValue(fixedPath, out EntryInfo entry))
             {
-                Debug.LogWarning($"File not found in VPK directory: {filePath}");
+                Debug.LogWarning($"File '{path}' not found!");
                 return null;
             }
 
             try
             {
-                if (entry.PreloadData != null && entry.EntryLength == 0) return entry.PreloadData;
+                if (entry.preload != null && entry.size == 0) return entry.preload;
 
                 string archivePath = this.GetArchivePath(entry);
                 if (string.IsNullOrEmpty(archivePath) || !File.Exists(archivePath))
                 {
-                    Debug.LogError($"VPK archive not found: {archivePath}");
+                    Debug.LogError($"VPK archive '{archivePath}' not found!");
                     return null;
                 }
 
-                byte[] mainData = this.ReadFileFromArchive(archivePath, entry);
-                if (mainData == null) return null;
+                byte[] data = this.ReadArchive(archivePath, entry);
+                if (data == null) return null;
 
-                return this.CombineFileData(entry.PreloadData, mainData);
+                return this.Combine(entry.preload, data);
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error extracting file '{filePath}': {ex.Message}");
+                Debug.LogError($"Error reading file '{path}': {ex.Message}");
                 return null;
             }
         }
 
         private string GetArchivePath(EntryInfo entry) {
-            if (entry.ArchiveIndex == 0x7FFF) return this._vpkPath;
+            if (entry.archive == 0x7FFF) return this._vpkPath;
 
-            string directory = Path.GetDirectoryName(this._vpkPath);
-            if (string.IsNullOrEmpty(directory)) directory = Environment.CurrentDirectory;
+            string folder = Path.GetDirectoryName(this._vpkPath);
+            if (string.IsNullOrEmpty(folder)) folder = Environment.CurrentDirectory;
 
-            return Path.Combine(directory, $"{this._vpkBaseName}_{entry.ArchiveIndex:D3}.vpk");
+            return Path.Combine(folder, $"{this._vpkBaseName}_{entry.archive:D3}.vpk");
         }
 
-        private byte[] ReadFileFromArchive(string archivePath, EntryInfo entry) {
+        private byte[] ReadArchive(string path, EntryInfo entry) {
             try
             {
-                using (FileStream stream = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 8192))
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 8192))
                 {
-                    uint filePosition = entry.EntryOffset;
-                    if (entry.ArchiveIndex == 0x7FFF && this._version == VPKReader.VPK_VERSION2) filePosition = this._fileDataStart + entry.EntryOffset;
+                    uint offset = entry.offset;
+                    if (entry.archive == 0x7FFF && this._version == VPKReader.VPK_VERSION2)
+                        offset = this._fileDataStart + entry.offset;
 
-                    if (filePosition >= stream.Length)
+                    if (offset >= stream.Length)
                     {
                         Debug.LogError(
-                            $"Invalid file offset {filePosition} in archive {archivePath} (length: {stream.Length})");
+                            $"Invalid offset {offset} on VPK archive '{path}', size is {stream.Length}");
                         return null;
                     }
 
-                    stream.Position = filePosition;
-                    return this.ReadFileData(stream, entry.EntryLength);
+                    stream.Position = offset;
+                    return this.ReadBytes(stream, entry.size);
                 }
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error reading from archive '{archivePath}': {ex.Message}");
+                Debug.LogError($"Error reading VPK archive '{path}': {ex.Message}");
                 return null;
             }
         }
 
-        private byte[] ReadFileData(Stream stream, uint expectedLength) {
-            if (expectedLength == 0) return Array.Empty<byte>();
+        private byte[] ReadBytes(Stream stream, uint size) {
+            if (size == 0) return Array.Empty<byte>();
 
-            byte[] fileData = new byte[expectedLength];
-            int totalBytesRead = 0;
-            int remaining = (int)expectedLength;
+            byte[] data = new byte[size];
+            int total = 0;
+            int remaining = (int)size;
 
             while (remaining > 0)
             {
-                int bytesRead = stream.Read(fileData, totalBytesRead, remaining);
-                if (bytesRead <= 0)
+                int read = stream.Read(data, total, remaining);
+                if (read <= 0)
                 {
-                    Debug.LogWarning(
-                        $"Unexpected end of stream. Expected {expectedLength} bytes, got {totalBytesRead}");
+                    Debug.LogWarning($"File is truncated! Expected {size} bytes -> {total}");
                     break;
                 }
 
-                totalBytesRead += bytesRead;
-                remaining -= bytesRead;
+                total += read;
+                remaining -= read;
             }
 
-            if (totalBytesRead != expectedLength)
+            if (total != size)
             {
-                Debug.LogWarning($"Incomplete file read: expected {expectedLength} bytes, got {totalBytesRead}");
+                Debug.LogWarning($"Incomplete file, expected {size} bytes -> {total}");
 
-                byte[] partialData = new byte[totalBytesRead];
-                Buffer.BlockCopy(fileData, 0, partialData, 0, totalBytesRead);
+                byte[] partialData = new byte[total];
+                Buffer.BlockCopy(data, 0, partialData, 0, total);
+
                 return partialData;
             }
 
-            return fileData;
+            return data;
         }
 
-        private byte[] CombineFileData(byte[] preloadData, byte[] mainData) {
-            if (preloadData?.Length > 0)
-            {
-                byte[] combinedData = new byte[preloadData.Length + mainData.Length];
-                Buffer.BlockCopy(preloadData, 0, combinedData, 0, preloadData.Length);
-                Buffer.BlockCopy(mainData, 0, combinedData, preloadData.Length, mainData.Length);
-                return combinedData;
+        private byte[] Combine(byte[] preload, byte[] data) {
+            if (preload?.Length > 0) {
+                byte[] combined = new byte[preload.Length + data.Length];
+
+                Buffer.BlockCopy(preload, 0, combined, 0, preload.Length);
+                Buffer.BlockCopy(data, 0, combined, preload.Length, data.Length);
+
+                return combined;
             }
 
-            return mainData;
+            return data;
         }
 
-        private Texture2D LoadVTFTexture(string path, byte[] data) {
-            using (MemoryStream ms = new MemoryStream(data))
-            {
-                using (BinaryReader reader = new BinaryReader(ms))
-                {
+        private Texture2D ParseVTF(string path, byte[] data) {
+            using (MemoryStream stream = new MemoryStream(data)) {
+                using (BinaryReader reader = new BinaryReader(stream)) {
                     try
                     {
                         // SIGNATURE
                         byte[] signature = reader.ReadBytes(4);
                         if (signature[0] != 'V' || signature[1] != 'T' || signature[2] != 'F' || signature[3] != 0)
                         {
-                            Debug.LogError($"Invalid VTF signature for {path}");
+                            Debug.LogError($"Invalid VTF '{path}', bad signature");
                             return this.GetErrorTexture();
                         }
 
                         // VERSION
-                        uint majorVersion = reader.ReadUInt32();
-                        uint minorVersion = reader.ReadUInt32();
+                        uint major = reader.ReadUInt32();
+                        uint minor = reader.ReadUInt32();
 
                         // HEADER
                         uint headerSize = reader.ReadUInt32();
@@ -361,7 +359,7 @@ namespace FailCake.VMF
 
                         if (width == 0 || height == 0 || width > 8192 || height > 8192)
                         {
-                            Debug.LogError($"Invalid VTF size for {path}");
+                            Debug.LogError($"Invalid VTF '{path}', bad size {width}x{height}");
                             return this.GetErrorTexture();
                         }
 
@@ -384,124 +382,125 @@ namespace FailCake.VMF
                         uint imageFormat = reader.ReadUInt32();
 
                         // MIPMAP COUNT
-                        byte mipmapCount = reader.ReadByte();
-                        if (mipmapCount == 0) mipmapCount = 1; // Ensure at least one mip level
+                        byte mips = reader.ReadByte();
+                        if (mips == 0) mips = 1; // Min 1 mip, else unity complains
 
-                        uint lowResImageFormat = reader.ReadUInt32();
-                        byte lowResImageWidth = reader.ReadByte();
-                        byte lowResImageHeight = reader.ReadByte();
+                        uint lowFormat = reader.ReadUInt32();
+                        byte lowWidth = reader.ReadByte();
+                        byte lowHeight = reader.ReadByte();
 
                         ushort depth = 1;
-                        bool versionAtLeast72 = majorVersion > 7 || (majorVersion == 7 && minorVersion >= 2);
-                        bool versionAtLeast73 = majorVersion > 7 || (majorVersion == 7 && minorVersion >= 3);
-                        if (versionAtLeast72) depth = reader.ReadUInt16();
+                        bool hasDepth = major > 7 || (major == 7 && minor >= 2);
+                        bool hasResources = major > 7 || (major == 7 && minor >= 3);
+                        if (hasDepth) depth = reader.ReadUInt16();
 
-                        int lowResImageSize = this.GetImageSize(lowResImageFormat, lowResImageWidth, lowResImageHeight);
-                        if (versionAtLeast73)
+                        int lowSize = this.GetImageSize(lowFormat, lowWidth, lowHeight);
+                        if (hasResources)
                         {
-                            ms.Position = 68;
-                            uint numResources = reader.ReadUInt32();
-                            // Each entry: 3 bytes tag + 1 byte flags + 4 bytes offset = 8 bytes
-                            // Resource entries start at byte 80
-                            long resourceDirPos = 80;
+                            stream.Position = 68;
+                            uint total = reader.ReadUInt32();
 
-                            uint highResOffset = 0;
-                            for (uint r = 0; r < numResources && r < 32; r++)
+                            long start = 80;
+
+                            uint highOffset = 0;
+                            for (uint r = 0; r < total && r < 32; r++)
                             {
-                                ms.Position = resourceDirPos + r * 8;
+                                stream.Position = start + r * 8;
+
                                 byte tag0 = reader.ReadByte();
                                 byte tag1 = reader.ReadByte();
                                 byte tag2 = reader.ReadByte();
+
                                 byte resFlags = reader.ReadByte();
                                 uint offset = reader.ReadUInt32();
 
                                 // 0x30 = high-res image data
                                 if (tag0 == 0x30 && tag1 == 0x00 && tag2 == 0x00)
                                 {
-                                    highResOffset = offset;
+                                    highOffset = offset;
                                     break;
                                 }
                             }
 
-                            ms.Position = highResOffset > 0
-                                ? highResOffset
-                                : headerSize + lowResImageSize; // Fallback
+                            stream.Position = highOffset > 0 ? highOffset : headerSize + lowSize; // Fallback
                         }
-                        else
-                            ms.Position = headerSize + lowResImageSize;
+                        else {
+                            stream.Position = headerSize + lowSize;
+                        }
 
-                        TextureFormat unityFormat = this.GetUnityTextureFormat(imageFormat, hasAlpha);
-                        if (unityFormat == TextureFormat.RGBA32 && !this.IsFormatSupported(imageFormat))
+                        TextureFormat format = this.GetFormat(imageFormat, hasAlpha);
+                        if (format == TextureFormat.RGBA32 && !this.IsSupported(imageFormat))
                         {
-                            Debug.LogWarning($"Unsupported VTF format: {imageFormat}, using fallback");
+                            Debug.LogWarning($"VTF '{path}' format {imageFormat} is not supported");
                             return this.GetErrorTexture();
                         }
 
                         // DXT
-                        if (unityFormat == TextureFormat.DXT1 || unityFormat == TextureFormat.DXT5)
+                        if (format == TextureFormat.DXT1 || format == TextureFormat.DXT5)
                             if (width % 4 != 0 || height % 4 != 0)
                             {
                                 Debug.LogError(
-                                    $"VTF DXT texture '{Path.GetFileName(path)}' has dimensions ({width}x{height}) which are not a multiple of 4. Unity requires DXT textures to have dimensions that are multiples of 4. Skipping texture.");
+                                    $"VTF '{path}' size must be a multiple of 4, got {width}x{height}, skipping");
                                 return this.GetErrorTexture();
                             }
 
-                        Texture2D texture = new Texture2D(width, height, unityFormat, mipmapCount > 1) {
+                        Texture2D texture = new Texture2D(width, height, format, mips > 1) {
                             name = Path.GetFileName(path),
                             alphaIsTransparency = hasAlpha
                         };
 
-                        byte[] imageData;
-                        if (unityFormat is TextureFormat.DXT1 or TextureFormat.DXT5)
+                        byte[] pixels;
+                        if (format is TextureFormat.DXT1 or TextureFormat.DXT5)
                         {
-                            int[] mipSizes = new int[mipmapCount];
+                            int[] mipSizes = new int[mips];
                             int totalSize = 0;
-                            for (int i = 0; i < mipmapCount; i++)
+
+                            for (int i = 0; i < mips; i++)
                             {
                                 int mipWidth = Math.Max(1, width >> i);
                                 int mipHeight = Math.Max(1, height >> i);
-                                mipSizes[i] = this.GetMipMapSize(imageFormat, mipWidth, mipHeight);
+                                mipSizes[i] = this.GetMipSize(imageFormat, mipWidth, mipHeight);
                                 totalSize += mipSizes[i];
                             }
 
-                            byte[] rawMipData = reader.ReadBytes(totalSize);
+                            byte[] raw = reader.ReadBytes(totalSize);
 
-                            if (mipmapCount > 1)
+                            if (mips > 1)
                             {
-                                imageData = new byte[totalSize];
+                                pixels = new byte[totalSize];
                                 int srcOffset = totalSize;
                                 int dstOffset = 0;
 
-                                for (int i = 0; i < mipmapCount; i++)
+                                for (int i = 0; i < mips; i++)
                                 {
                                     srcOffset -= mipSizes[i];
-                                    Buffer.BlockCopy(rawMipData, srcOffset, imageData, dstOffset, mipSizes[i]);
+                                    Buffer.BlockCopy(raw, srcOffset, pixels, dstOffset, mipSizes[i]);
                                     dstOffset += mipSizes[i];
                                 }
                             }
                             else
-                                imageData = rawMipData;
+                                pixels = raw;
 
-                            texture.LoadRawTextureData(imageData);
+                            texture.LoadRawTextureData(pixels);
                         }
                         else
                         {
-                            int dataSize = width * height * 4;
-                            imageData = new byte[dataSize];
+                            int size = width * height * 4;
+                            pixels = new byte[size];
 
-                            int mipSize = this.GetMipMapSize(imageFormat, width, height);
-                            byte[] mipData = reader.ReadBytes(mipSize);
+                            int mipSize = this.GetMipSize(imageFormat, width, height);
+                            byte[] raw = reader.ReadBytes(mipSize);
 
-                            this.ConvertToRGBA(mipData, imageData, imageFormat, width, height, hasAlpha);
-                            texture.SetPixelData(imageData, 0);
+                            this.ToRGBA(raw, pixels, imageFormat, width, height, hasAlpha);
+                            texture.SetPixelData(pixels, 0);
                         }
 
-                        texture.Apply(mipmapCount > 1, false);
+                        texture.Apply(mips > 1, false);
                         return texture;
                     }
                     catch (Exception ex)
                     {
-                        Debug.LogError($"Error parsing VTF texture: {ex.Message}");
+                        Debug.LogError($"Error parsing VTF '{path}': {ex.Message}");
                         return this.GetErrorTexture();
                     }
                 }
@@ -516,49 +515,48 @@ namespace FailCake.VMF
             this._textureCache.Clear();
             this._fileEntries.Clear();
 
-            Debug.Log($"Closed VPK: {this._vpkPath}");
+            Debug.Log($"Closed VPK '{this._vpkPath}'");
         }
 
         #region PRIVATE
 
-        private void ReadDirectoryTree(BinaryReader reader) {
+        private void ReadTree(BinaryReader reader) {
             this._fileEntries.Clear();
 
             try
             {
-                StringBuilder pathBuilder = new StringBuilder(512);
+                StringBuilder builder = new StringBuilder(512);
                 // extension -> directory -> filename
                 while (true)
                 {
-                    string extension = this.ReadNullTerminatedString(reader);
+                    string extension = this.ReadString(reader);
                     if (string.IsNullOrEmpty(extension)) break; // End of extensions
 
                     bool isVTF = extension.Equals("vtf", StringComparison.OrdinalIgnoreCase);
                     while (true)
                     {
-                        string directoryPath = this.ReadNullTerminatedString(reader);
-                        if (string.IsNullOrEmpty(directoryPath)) break;
+                        string folder = this.ReadString(reader);
+                        if (string.IsNullOrEmpty(folder)) break;
 
                         while (true)
                         {
-                            string filename = this.ReadNullTerminatedString(reader);
-                            if (string.IsNullOrEmpty(filename)) break;
+                            string name = this.ReadString(reader);
+                            if (string.IsNullOrEmpty(name)) break;
 
                             try
                             {
-                                EntryInfo entry = this.ReadFileEntry(reader, extension, directoryPath, filename);
+                                EntryInfo entry = this.ReadEntry(reader, extension, folder, name);
                                 if (entry == null) continue;
 
                                 if (isVTF)
                                 {
-                                    string filePath = this.BuildFilePath(pathBuilder, directoryPath, filename, extension);
-                                    this._fileEntries[filePath] = entry;
+                                    string path = this.BuildPath(builder, folder, name, extension);
+                                    this._fileEntries[path] = entry;
                                 }
                             }
                             catch (Exception ex)
                             {
-                                Debug.LogError(
-                                    $"Error reading file entry '{filename}' in '{directoryPath}': {ex.Message}");
+                                Debug.LogError($"Error reading entry '{folder}/{name}': {ex.Message}");
                             }
                         }
                     }
@@ -566,58 +564,59 @@ namespace FailCake.VMF
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error reading VPK directory tree: {ex.Message}");
+                Debug.LogError($"Error reading VPK tree '{this._vpkPath}': {ex.Message}");
                 throw;
             }
         }
 
-        private EntryInfo ReadFileEntry(BinaryReader reader, string extension, string directoryPath, string filename) {
+        private EntryInfo ReadEntry(BinaryReader reader, string extension, string folder, string name) {
             try
             {
                 EntryInfo entry = new EntryInfo {
-                    Extension = extension,
-                    Path = directoryPath,
-                    Filename = filename,
-                    CRC = reader.ReadUInt32()
+                    extension = extension,
+                    path = folder,
+                    filename = name,
+                    crc = reader.ReadUInt32()
                 };
 
-                ushort preloadBytes = reader.ReadUInt16();
-                entry.ArchiveIndex = reader.ReadUInt16();
-                entry.EntryOffset = reader.ReadUInt32();
-                entry.EntryLength = reader.ReadUInt32();
+                ushort preloadSize = reader.ReadUInt16();
+
+                entry.archive = reader.ReadUInt16();
+                entry.offset = reader.ReadUInt32();
+                entry.size = reader.ReadUInt32();
 
                 ushort terminator = reader.ReadUInt16();
-                if (terminator != VPKReader.TERMINATOR) Debug.LogWarning($"Unexpected terminator value: 0x{terminator:X4} (expected 0x{VPKReader.TERMINATOR:X4})");
+                if (terminator != 0xFFFF) Debug.LogWarning($"Invalid file terminator on '{name}', got 0x{terminator:X4}");
 
-                if (preloadBytes > 0)
+                if (preloadSize > 0)
                 {
-                    entry.Preload = preloadBytes;
-                    entry.PreloadData = reader.ReadBytes(preloadBytes);
+                    entry.preloadSize = preloadSize;
+                    entry.preload = reader.ReadBytes(preloadSize);
 
-                    if (entry.PreloadData.Length != preloadBytes)
+                    if (entry.preload.Length != preloadSize)
                         Debug.LogWarning(
-                            $"Incomplete preload data read for '{filename}': expected {preloadBytes}, got {entry.PreloadData.Length}");
+                            $"Incomplete preload data on '{name}', expected {preloadSize} bytes, got {entry.preload.Length}");
                 }
 
                 return entry;
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error reading file entry data: {ex.Message}");
+                Debug.LogError($"Error reading entry '{name}': {ex.Message}");
                 return null;
             }
         }
 
-        private string BuildFilePath(StringBuilder builder, string directory, string filename, string extension) {
+        private string BuildPath(StringBuilder builder, string folder, string name, string extension) {
             builder.Clear();
 
-            if (!string.IsNullOrEmpty(directory) && directory.Trim() != "")
+            if (!string.IsNullOrEmpty(folder) && folder.Trim() != "")
             {
-                builder.Append(directory.ToLowerInvariant());
+                builder.Append(folder.ToLowerInvariant());
                 builder.Append('/');
             }
 
-            builder.Append(filename.ToLowerInvariant());
+            builder.Append(name.ToLowerInvariant());
             if (string.IsNullOrEmpty(extension)) return builder.ToString();
 
             builder.Append('.');
@@ -626,18 +625,17 @@ namespace FailCake.VMF
             return builder.ToString();
         }
 
-        private string ReadNullTerminatedString(BinaryReader reader) {
+        private string ReadString(BinaryReader reader) {
             try
             {
                 List<byte> bytes = new List<byte>(64);
 
                 byte b;
-                while ((b = reader.ReadByte()) != 0)
-                {
+                while ((b = reader.ReadByte()) != 0) {
                     bytes.Add(b);
                     if (bytes.Count <= 1024) continue;
 
-                    Debug.LogWarning("Abnormally long string detected in VPK, truncating");
+                    Debug.LogWarning("VPK string is too long, truncating");
                     break;
                 }
 
@@ -645,12 +643,12 @@ namespace FailCake.VMF
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error reading null-terminated string: {ex.Message}");
+                Debug.LogError($"Error reading VPK string: {ex.Message}");
                 return string.Empty;
             }
         }
 
-        private bool IsFormatSupported(uint format) {
+        private bool IsSupported(uint format) {
             switch (format)
             {
                 case 0: // RGBA8888
@@ -658,9 +656,11 @@ namespace FailCake.VMF
                 case 3: // RGB888
                 case 4: // BGR888
                 case 12: // BGRA8888
+
                 case 13: // DXT1
                 case 14: // DXT3
                 case 15: // DXT5
+
                     return true;
                 default:
                     return false;
@@ -668,44 +668,44 @@ namespace FailCake.VMF
         }
 
         // Convert to RGBA format for Unity
-        private void ConvertToRGBA(byte[] source, byte[] dest, uint format, int width, int height, bool hasAlpha) {
-            int pixelCount = width * height;
+        private void ToRGBA(byte[] source, byte[] target, uint format, int width, int height, bool hasAlpha) {
+            int total = width * height;
 
             switch (format)
             {
                 case 0: // RGBA8888
-                    Buffer.BlockCopy(source, 0, dest, 0, Math.Min(source.Length, dest.Length));
+                    Buffer.BlockCopy(source, 0, target, 0, Math.Min(source.Length, target.Length));
                     break;
 
                 case 2: // ABGR8888
-                    for (int i = 0; i < pixelCount; i++)
+                    for (int i = 0; i < total; i++)
                     {
-                        int srcIdx = i * 4;
-                        int dstIdx = i * 4;
+                        int src = i * 4;
+                        int dst = i * 4;
 
-                        if (srcIdx + 3 < source.Length && dstIdx + 3 < dest.Length)
+                        if (src + 3 < source.Length && dst + 3 < target.Length)
                         {
-                            dest[dstIdx] = source[srcIdx + 3]; // R = A
-                            dest[dstIdx + 1] = source[srcIdx + 2]; // G = B
-                            dest[dstIdx + 2] = source[srcIdx + 1]; // B = G
-                            dest[dstIdx + 3] = source[srcIdx]; // A = R
+                            target[dst] = source[src + 3]; // R = A
+                            target[dst + 1] = source[src + 2]; // G = B
+                            target[dst + 2] = source[src + 1]; // B = G
+                            target[dst + 3] = source[src]; // A = R
                         }
                     }
 
                     break;
 
                 case 12: // BGRA8888
-                    for (int i = 0; i < pixelCount; i++)
+                    for (int i = 0; i < total; i++)
                     {
-                        int srcIdx = i * 4;
-                        int dstIdx = i * 4;
+                        int src = i * 4;
+                        int dst = i * 4;
 
-                        if (srcIdx + 3 < source.Length && dstIdx + 3 < dest.Length)
+                        if (src + 3 < source.Length && dst + 3 < target.Length)
                         {
-                            dest[dstIdx] = source[srcIdx + 2]; // R = B
-                            dest[dstIdx + 1] = source[srcIdx + 1]; // G = G
-                            dest[dstIdx + 2] = source[srcIdx]; // B = R
-                            dest[dstIdx + 3] = source[srcIdx + 3]; // A = A
+                            target[dst] = source[src + 2]; // R = B
+                            target[dst + 1] = source[src + 1]; // G = G
+                            target[dst + 2] = source[src]; // B = R
+                            target[dst + 3] = source[src + 3]; // A = A
                         }
                     }
 
@@ -714,43 +714,41 @@ namespace FailCake.VMF
                 case 3: // RGB888
                 case 4: // BGR888
                     bool isBGR = format == 4;
-                    for (int i = 0; i < pixelCount; i++)
+                    for (int i = 0; i < total; i++)
                     {
-                        int srcIdx = i * 3;
-                        int dstIdx = i * 4;
+                        int src = i * 3;
+                        int dst = i * 4;
 
-                        if (srcIdx + 2 < source.Length && dstIdx + 3 < dest.Length)
+                        if (src + 2 < source.Length && dst + 3 < target.Length)
                         {
                             if (isBGR)
                             {
-                                dest[dstIdx] = source[srcIdx + 2]; // R = B
-                                dest[dstIdx + 1] = source[srcIdx + 1]; // G = G
-                                dest[dstIdx + 2] = source[srcIdx]; // B = R
+                                target[dst] = source[src + 2]; // R = B
+                                target[dst + 1] = source[src + 1]; // G = G
+                                target[dst + 2] = source[src]; // B = R
                             }
                             else
                             {
-                                dest[dstIdx] = source[srcIdx]; // R = R
-                                dest[dstIdx + 1] = source[srcIdx + 1]; // G = G
-                                dest[dstIdx + 2] = source[srcIdx + 2]; // B = B
+                                target[dst] = source[src]; // R = R
+                                target[dst + 1] = source[src + 1]; // G = G
+                                target[dst + 2] = source[src + 2]; // B = B
                             }
 
-                            dest[dstIdx + 3] = 255; // A
+                            target[dst + 3] = 255; // A
                         }
                     }
 
                     break;
 
                 default:
-                    // Fill with magenta for unsupported formats
-                    for (int i = 0; i < pixelCount; i++)
-                    {
-                        int dstIdx = i * 4;
-                        if (dstIdx + 3 < dest.Length)
-                        {
-                            dest[dstIdx] = 255; // R
-                            dest[dstIdx + 1] = 0; // G
-                            dest[dstIdx + 2] = 255; // B
-                            dest[dstIdx + 3] = 255; // A
+                    for (int i = 0; i < total; i++) {
+                        int dst = i * 4;
+
+                        if (dst + 3 < target.Length) {
+                            target[dst] = 255; // R
+                            target[dst + 1] = 0; // G
+                            target[dst + 2] = 255; // B
+                            target[dst + 3] = 255; // A
                         }
                     }
 
@@ -780,8 +778,8 @@ namespace FailCake.VMF
             }
         }
 
-        private TextureFormat GetUnityTextureFormat(uint vtfFormat, bool hasAlpha) {
-            switch (vtfFormat)
+        private TextureFormat GetFormat(uint format, bool hasAlpha) {
+            switch (format)
             {
                 case 0: // RGBA8888
                 case 2: // ABGR8888
@@ -799,7 +797,7 @@ namespace FailCake.VMF
             }
         }
 
-        private int GetMipMapSize(uint format, int width, int height) {
+        private int GetMipSize(uint format, int width, int height) {
             return this.GetImageSize(format, width, height);
         }
 
@@ -822,6 +820,7 @@ namespace FailCake.VMF
             };
 
             Color32[] colors = new Color32[SIZE * SIZE];
+
             Color32 color1 = new Color32(200, 0, 200, 255);
             Color32 color2 = new Color32(1, 1, 1, 255);
 

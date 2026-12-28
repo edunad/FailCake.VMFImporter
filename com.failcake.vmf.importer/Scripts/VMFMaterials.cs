@@ -32,26 +32,26 @@ namespace FailCake.VMF
         #endif
         public MeshFilter meshFilter;
 
-        public static VMFMaterial GetMaterialTexture(string texName) {
+        public static VMFMaterial GetMaterial(string name) {
             VMFMaterial type;
 
-            if (texName.Contains("sand", StringComparison.OrdinalIgnoreCase))
+            if (name.Contains("sand", StringComparison.OrdinalIgnoreCase))
                 type = VMFMaterial.SAND;
-            else if (texName.Contains("concrete", StringComparison.OrdinalIgnoreCase))
+            else if (name.Contains("concrete", StringComparison.OrdinalIgnoreCase))
                 type = VMFMaterial.CONCRETE;
-            else if (texName.Contains("metal", StringComparison.OrdinalIgnoreCase) ||
-                     texName.Contains("fence", StringComparison.OrdinalIgnoreCase))
+            else if (name.Contains("metal", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("fence", StringComparison.OrdinalIgnoreCase))
                 type = VMFMaterial.METAL;
-            else if (texName.Contains("wood", StringComparison.OrdinalIgnoreCase) ||
-                     texName.Contains("planks", StringComparison.OrdinalIgnoreCase))
+            else if (name.Contains("wood", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("planks", StringComparison.OrdinalIgnoreCase))
                 type = VMFMaterial.WOOD;
-            else if (texName.Contains("stone", StringComparison.OrdinalIgnoreCase) ||
-                     texName.Contains("rock", StringComparison.OrdinalIgnoreCase))
+            else if (name.Contains("stone", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("rock", StringComparison.OrdinalIgnoreCase))
                 type = VMFMaterial.STONE;
-            else if (texName.Contains("grass", StringComparison.OrdinalIgnoreCase))
+            else if (name.Contains("grass", StringComparison.OrdinalIgnoreCase))
                 type = VMFMaterial.GRASS;
-            else if (texName.Contains("carpet", StringComparison.OrdinalIgnoreCase) ||
-                     texName.Contains("rug", StringComparison.OrdinalIgnoreCase))
+            else if (name.Contains("carpet", StringComparison.OrdinalIgnoreCase) ||
+                     name.Contains("rug", StringComparison.OrdinalIgnoreCase))
                 type = VMFMaterial.CARPET;
             else
                 type = VMFMaterial.TILE;

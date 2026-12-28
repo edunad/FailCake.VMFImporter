@@ -23,44 +23,45 @@ namespace FailCake.VMF
         #endregion
 
         public VMFWorld(List<VMFDataBlock> root) {
-            this._root = root ?? throw new UnityException("Root VMF data cannot be null");
+            this._root = root ?? throw new UnityException("VMF data cannot be null");
 
             try
             {
-                this._worldBlock = this._root.FirstOrDefault(data => data.ID == "world");
-                if (this._worldBlock == null) throw new UnityException("World block not found in VMF data - invalid VMF format");
+                this._worldBlock = this._root.FirstOrDefault(data => data.id == "world");
+                if (this._worldBlock == null) 
+                    throw new UnityException("Invalid VMF! Missing 'world' block");
 
-                this._solids = this._worldBlock.GetAllBlocks("solid").ToList();
-                this._entities = this._root.Where(data => data.ID == "entity").ToList();
-                this._entitySolids = this.ProcessEntitySolids();
+                this._solids = this._worldBlock.GetBlocks("solid").ToList();
+                this._entities = this._root.Where(data => data.id == "entity").ToList();
+                this._entitySolids = this.LoadEntitySolids();
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error initializing VMF world: {ex.Message}");
+                Debug.LogError($"Error loading VMF world: {ex.Message}");
                 throw;
             }
         }
 
-        private List<VMFDataBlock> ProcessEntitySolids() {
+        private List<VMFDataBlock> LoadEntitySolids() {
             List<VMFDataBlock> entitySolids = new List<VMFDataBlock>();
 
             foreach (VMFDataBlock entity in this._entities)
                 try
                 {
-                    string classname = entity.GetSingle("classname") as string ?? "unknown_entity";
-                    entity.ID = classname;
+                    string classname = entity.Get("classname") as string ?? "unknown_entity";
+                    entity.id = classname;
 
-                    VMFDataBlock[] solids = entity.GetAllBlocks("solid");
+                    VMFDataBlock[] solids = entity.GetBlocks("solid");
                     foreach (VMFDataBlock solid in solids)
                         if (solid != null)
                         {
-                            solid.ID = classname;
+                            solid.id = classname;
                             entitySolids.Add(solid);
                         }
                 }
                 catch (Exception ex)
                 {
-                    Debug.LogError($"Error processing entity solids: {ex.Message}");
+                    Debug.LogError($"Error loading entity solids: {ex.Message}");
                 }
 
             return entitySolids;
@@ -78,23 +79,23 @@ namespace FailCake.VMF
             return this._entities;
         }
 
-        public void LoadWorldTextures(bool includeFuncEntities) {
+        public void LoadTextures(bool includeEntities) {
             try
             {
-                List<VMFDataBlock> solidsToProcess = new List<VMFDataBlock>(this.GetSolids());
-                if (includeFuncEntities && this._entitySolids?.Count > 0) solidsToProcess.AddRange(this._entitySolids);
+                List<VMFDataBlock> solids = new List<VMFDataBlock>(this.GetSolids());
+                if (includeEntities && this._entitySolids?.Count > 0) solids.AddRange(this._entitySolids);
 
-                HashSet<string> materialNames = this.ExtractMaterialNames(solidsToProcess);
-                VMFTextures.PreloadTextures(materialNames);
+                HashSet<string> materials = this.GetMaterials(solids);
+                VMFTextures.LoadTextures(materials);
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error loading world textures: {ex.Message}");
+                Debug.LogError($"Error loading textures: {ex.Message}");
             }
         }
 
-        private HashSet<string> ExtractMaterialNames(List<VMFDataBlock> solids) {
-            HashSet<string> materialNames = new HashSet<string>();
+        private HashSet<string> GetMaterials(List<VMFDataBlock> solids) {
+            HashSet<string> materials = new HashSet<string>();
 
             foreach (VMFDataBlock solid in solids)
             {
@@ -102,36 +103,36 @@ namespace FailCake.VMF
 
                 try
                 {
-                    List<VMFDataBlock> sides = this.GetSolidSides(solid);
+                    List<VMFDataBlock> sides = this.GetSides(solid);
                     foreach (VMFDataBlock side in sides)
                     {
                         if (side == null) continue;
 
-                        string material = side.GetSingle("material") as string;
-                        if (!string.IsNullOrEmpty(material)) materialNames.Add(material);
+                        string material = side.Get("material") as string;
+                        if (!string.IsNullOrEmpty(material)) materials.Add(material);
                     }
                 }
                 catch (Exception ex)
                 {
-                    Debug.LogError($"Error extracting materials from solid: {ex.Message}");
+                    Debug.LogError($"Error getting solid materials: {ex.Message}");
                 }
             }
 
-            return materialNames;
+            return materials;
         }
 
         #region PRIVATE
 
-        private List<VMFDataBlock> GetSolidSides(VMFDataBlock solid) {
+        private List<VMFDataBlock> GetSides(VMFDataBlock solid) {
             if (solid == null) return new List<VMFDataBlock>();
 
             try
             {
-                return solid.GetAllBlocks("side").ToList();
+                return solid.GetBlocks("side").ToList();
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error getting sides from solid: {ex.Message}");
+                Debug.LogError($"Error getting solid sides: {ex.Message}");
                 return new List<VMFDataBlock>();
             }
         }

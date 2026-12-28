@@ -27,19 +27,23 @@ namespace FailCake.VMF
             List<int> triangles = new List<int>();
 
             if (this.vertices.Count % 6 == 0 && this.isDisplacement)
+            {
                 for (int i = 0; i < this.vertices.Count; i += 3)
                 {
                     triangles.Add(i + 2);
                     triangles.Add(i + 1);
                     triangles.Add(i);
                 }
+            }
             else
+            {
                 for (int i = 1; i < this.vertices.Count - 1; i++)
                 {
                     triangles.Add(0);
                     triangles.Add(i + 1);
                     triangles.Add(i);
                 }
+            }
 
             return triangles;
         }

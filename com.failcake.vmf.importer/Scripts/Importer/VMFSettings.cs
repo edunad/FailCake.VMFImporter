@@ -26,7 +26,7 @@ namespace FailCake.VMF
     [Preserve, Serializable]
     public class VMFSettings : ScriptableObject
     {
-        [Header("VPK"), Tooltip("Path to the VPK files. This is used to load the textures from the VPK files.")]
+        [Header("VPK"), Tooltip("VPK files to load the textures from")]
         public List<string> vpkFiles = new List<string>();
 
         [Header("Textures")]
@@ -50,31 +50,31 @@ namespace FailCake.VMF
         #endregion
 
         public void Init() {
-            List<MaterialOverride> materialOverrides = new List<MaterialOverride>(this.layerMaterials);
-            materialOverrides.AddRange(this.materialOverride);
+            List<MaterialOverride> overrides = new List<MaterialOverride>(this.layerMaterials);
+            overrides.AddRange(this.materialOverride);
 
             this._materialOverrides.Clear();
-            foreach (MaterialOverride mat in materialOverrides)
+            foreach (MaterialOverride entry in overrides)
             {
-                if (this._materialOverrides.ContainsKey(mat.key))
+                if (this._materialOverrides.ContainsKey(entry.key))
                 {
-                    Debug.LogWarning($"Duplicate material override key: {mat.key}");
+                    Debug.LogWarning($"Material override '{entry.key}' already exists, skipping");
                     continue;
                 }
 
-                this._materialOverrides.Add(mat.key, mat.val);
+                this._materialOverrides.Add(entry.key, entry.val);
             }
 
             this._entityOverrides.Clear();
-            foreach (EntityOverride ent in this.entityOverrides)
+            foreach (EntityOverride entry in this.entityOverrides)
             {
-                if (this._entityOverrides.ContainsKey(ent.key))
+                if (this._entityOverrides.ContainsKey(entry.key))
                 {
-                    Debug.LogWarning($"Duplicate entity override key: {ent.key}");
+                    Debug.LogWarning($"Entity override '{entry.key}' already exists, skipping");
                     continue;
                 }
 
-                this._entityOverrides.Add(ent.key, ent.prefab);
+                this._entityOverrides.Add(entry.key, entry.prefab);
             }
         }
 

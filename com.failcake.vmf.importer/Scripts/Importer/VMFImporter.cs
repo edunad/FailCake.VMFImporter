@@ -20,7 +20,7 @@ namespace FailCake.VMF
     [ScriptedImporter(1, "vmf")]
     public class VMFImporter : ScriptedImporter
     {
-        [Header("Settings"), Tooltip("Generate material data for footstep parsing")]
+        [Header("Settings"), Tooltip("Generate material data for footsteps")]
         public bool GenerateMaterialData;
 
         public bool GenerateTextures = true;
@@ -34,7 +34,7 @@ namespace FailCake.VMF
         public bool IsReadable = true;
 
         [Range(0, 1)]
-        public float Quality = 1f;
+        public float Quality = 1F;
 
         public static VMFSettings Settings;
 
@@ -45,11 +45,11 @@ namespace FailCake.VMF
         #endregion
 
         private static void LoadSettings() {
-            const string settingsPath = "Assets/VMFImporterSettings.asset";
-            VMFImporter.Settings = AssetDatabase.LoadAssetAtPath<VMFSettings>(settingsPath)
+            const string path = "Assets/VMFImporterSettings.asset";
+            VMFImporter.Settings = AssetDatabase.LoadAssetAtPath<VMFSettings>(path)
                                    ?? ScriptableObject.CreateInstance<VMFSettings>();
 
-            if (!AssetDatabase.Contains(VMFImporter.Settings)) AssetDatabase.CreateAsset(VMFImporter.Settings, settingsPath);
+            if (!AssetDatabase.Contains(VMFImporter.Settings)) AssetDatabase.CreateAsset(VMFImporter.Settings, path);
 
             VMFImporter.Settings.Init();
             VMFTextures.Init();
@@ -60,20 +60,20 @@ namespace FailCake.VMF
             {
                 VMFImporter.LoadSettings();
 
-                if (!this.ReadAsset(out List<VMFDataBlock> root))
+                if (!this.ReadAsset(out List<VMFDataBlock> blocks))
                 {
-                    Debug.LogError($"Failed to read VMF asset: {ctx.assetPath}");
+                    Debug.LogError($"Failed to read VMF '{ctx.assetPath}'");
                     return;
                 }
 
-                GameObject rootModel = new GameObject(ctx.assetPath);
+                GameObject root = new GameObject(ctx.assetPath);
 
-                ctx.AddObjectToAsset(rootModel.name, rootModel);
-                ctx.SetMainObject(rootModel);
+                ctx.AddObjectToAsset(root.name, root);
+                ctx.SetMainObject(root);
 
                 // LOAD WORLD ----
-                this._vmfWorld = new VMFWorld(root);
-                if (this.GenerateTextures) this._vmfWorld.LoadWorldTextures(this.GenerateEntities);
+                this._vmfWorld = new VMFWorld(blocks);
+                if (this.GenerateTextures) this._vmfWorld.LoadTextures(this.GenerateEntities);
                 // --------------------------
                 
                 // WORLD SOLIDS
@@ -85,157 +85,160 @@ namespace FailCake.VMF
                 // --------------------------
 
                 // GENERATE TEXTURES
-                Dictionary<string, TextureArrayInfo> sharedTextureArrays = null;
-                List<Material> sharedMaterials = new List<Material>();
+                Dictionary<string, TextureArrayInfo> textures = null;
+                List<Material> materials = new List<Material>();
 
-                if (this.GenerateTextures) sharedTextureArrays = this.CreateSharedTextureArrays(ctx, worldSolids, entitySolids, ref sharedMaterials);
+                if (this.GenerateTextures) textures = this.CreateTextureArrays(ctx, worldSolids, entitySolids, ref materials);
                 // --------------------------
 
                 // GENERATE SOLIDS
-                if (worldSolids?.Count > 0) this.ProcessWorldSolids(ctx, rootModel, worldSolids, sharedTextureArrays, sharedMaterials);
-                if (entitySolids?.Count > 0) this.ProcessEntitySolids(ctx, rootModel, entitySolids, sharedTextureArrays, sharedMaterials);
+                if (worldSolids?.Count > 0) this.CreateWorld(ctx, root, worldSolids, textures, materials);
+                if (entitySolids?.Count > 0) this.CreateEntitySolids(ctx, root, entitySolids, textures, materials);
                 // --------------------------
 
                 // GENERATE COLLIDERS
-                if (worldSolids?.Count > 0) this.ParseColliders(worldSolids, rootModel);
+                if (worldSolids?.Count > 0) this.CreateColliders(worldSolids, root);
                 // --------------------------
 
                 // GENERATE ENTITIES
-                this.ParseEntities(rootModel);
+                this.CreateEntities(root);
                 // --------------------------
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error importing VMF asset {ctx.assetPath}: {ex.Message}");
+                Debug.LogError($"Error importing VMF '{ctx.assetPath}': {ex.Message}");
                 throw;
             }
             finally
             {
-                VMFTextures.Cleanup();
+                VMFTextures.Shutdown();
             }
         }
 
-        private void ProcessWorldSolids(AssetImportContext ctx, GameObject rootModel, List<VMFSolid> worldSolids, Dictionary<string, TextureArrayInfo> sharedTextureArrays, List<Material> sharedMaterials) {
-            GameObject worldModel = new GameObject("world");
-            worldModel.transform.SetParent(rootModel.transform, false);
+        private void CreateWorld(AssetImportContext ctx, GameObject root, List<VMFSolid> solids, Dictionary<string, TextureArrayInfo> textures, List<Material> materials) {
+            GameObject world = new GameObject("world");
+            world.transform.SetParent(root.transform, false);
 
-            Dictionary<string, List<VMFSide>> groupedSolids = this.GroupSolidsByMaterial(worldSolids);
-            if (groupedSolids?.Count > 0) this.GenerateModel(ctx, worldModel, groupedSolids, sharedTextureArrays, sharedMaterials);
+            Dictionary<string, List<VMFSide>> groups = this.GroupByMaterial(solids);
+            if (groups?.Count > 0) this.GenerateModel(ctx, world, groups, textures, materials);
         }
 
-        private void ProcessEntitySolids(AssetImportContext ctx, GameObject rootModel, List<VMFSolid> entitySolids, Dictionary<string, TextureArrayInfo> sharedTextureArrays, List<Material> sharedMaterials) {
-            Dictionary<string, List<VMFSolid>> entityGroups = this.GroupEntitySolidsByName(entitySolids);
-            foreach (KeyValuePair<string, List<VMFSolid>> entityGroup in entityGroups)
-            {
-                GameObject entityParent = new GameObject(entityGroup.Key);
-                entityParent.transform.SetParent(rootModel.transform, false);
+        private void CreateEntitySolids(AssetImportContext ctx, GameObject root, List<VMFSolid> solids, Dictionary<string, TextureArrayInfo> textures, List<Material> materials) {
+            Dictionary<string, List<VMFSolid>> entities = this.GroupByName(solids);
 
-                Dictionary<string, List<VMFSide>> groupedEntitySolids = this.GroupSolidsByMaterial(entityGroup.Value);
-                if (groupedEntitySolids?.Count > 0) this.GenerateModel(ctx, entityParent, groupedEntitySolids, sharedTextureArrays, sharedMaterials);
+            foreach (KeyValuePair<string, List<VMFSolid>> entity in entities)
+            {
+                GameObject obj = new GameObject(entity.Key);
+                obj.transform.SetParent(root.transform, false);
+
+                Dictionary<string, List<VMFSide>> groups = this.GroupByMaterial(entity.Value);
+                if (groups?.Count > 0) this.GenerateModel(ctx, obj, groups, textures, materials);
             }
         }
 
-        private Dictionary<string, List<VMFSolid>> GroupEntitySolidsByName(List<VMFSolid> entitySolids) {
-            Dictionary<string, List<VMFSolid>> entityGroups = new Dictionary<string, List<VMFSolid>>();
+        private Dictionary<string, List<VMFSolid>> GroupByName(List<VMFSolid> solids) {
+            Dictionary<string, List<VMFSolid>> groups = new Dictionary<string, List<VMFSolid>>();
 
-            foreach (VMFSolid solid in entitySolids)
+            foreach (VMFSolid solid in solids)
             {
-                if (string.IsNullOrEmpty(solid.ID)) continue;
+                if (string.IsNullOrEmpty(solid.id)) continue;
 
-                if (!entityGroups.TryGetValue(solid.ID, out List<VMFSolid> solidsList))
+                if (!groups.TryGetValue(solid.id, out List<VMFSolid> list))
                 {
-                    solidsList = new List<VMFSolid>();
-                    entityGroups[solid.ID] = solidsList;
+                    list = new List<VMFSolid>();
+                    groups[solid.id] = list;
                 }
 
-                solidsList.Add(solid);
+                list.Add(solid);
             }
 
-            return entityGroups;
+            return groups;
         }
 
-        private bool ReadAsset(out List<VMFDataBlock> root) {
-            root = new List<VMFDataBlock>();
+        private bool ReadAsset(out List<VMFDataBlock> blocks) {
+            blocks = new List<VMFDataBlock>();
 
             try
             {
                 using StreamReader reader = new StreamReader(File.OpenRead(this.assetPath));
                 while (!reader.EndOfStream)
                 {
-                    VMFDataBlock block = VMFReader.ReadBlockNamed(reader);
+                    VMFDataBlock block = VMFReader.Read(reader);
                     if (block == null) continue;
 
-                    root.Add(block);
+                    blocks.Add(block);
                 }
 
-                return root.Count > 0;
+                return blocks.Count > 0;
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error reading VMF file {this.assetPath}: {ex.Message}");
+                Debug.LogError($"Error reading VMF '{this.assetPath}': {ex.Message}");
                 return false;
             }
         }
 
         #region COLLISIONS
 
-        private void ParseColliders(List<VMFSolid> solids, GameObject rootModel) {
+        private void CreateColliders(List<VMFSolid> solids, GameObject root) {
             if (!this.GenerateColliders || solids is not { Count: > 0 }) return;
 
-            bool calculateMaterials = this.GenerateMaterialData && this.GenerateTextures;
+            bool useMaterials = this.GenerateMaterialData && this.GenerateTextures;
 
-            GameObject colliderRoot = new GameObject("func_colliders");
-            colliderRoot.transform.SetParent(rootModel.transform, false);
-            colliderRoot.isStatic = true;
+            GameObject parent = new GameObject("func_colliders");
+            parent.transform.SetParent(root.transform, false);
+            parent.isStatic = true;
 
-            List<(Bounds bounds, string material)> colliderData = new List<(Bounds, string)>();
-            List<(OrientedBox box, string material)> orientedData = new List<(OrientedBox, string)>();
+            List<ColliderBox> boxes = new List<ColliderBox>();
+            List<(OrientedBox box, string material)> rotated = new List<(OrientedBox, string)>();
 
             foreach (VMFSolid solid in solids)
             {
-                string material = calculateMaterials ? this.GetDominantMaterial(solid) : "default";
+                string material = useMaterials ? this.GetMainMaterial(solid) : "default";
                 if (string.IsNullOrEmpty(material)) material = "default";
 
-                if (this.TryGetOrientedBox(solid, out OrientedBox box) && box.IsRotated)
+                if (this.IsBox(solid, out OrientedBox box) && box.IsRotated)
                 {
-                    if (this.IsOrientedBoxValid(box)) orientedData.Add((box, material));
+                    if (this.IsValid(box)) rotated.Add((box, material));
                     continue;
                 }
 
-                Bounds? bounds = this.GetBoundsForSolid(solid);
-                if (!bounds.HasValue || !this.IsBoundsValid(bounds.Value)) continue;
+                Bounds? bounds = this.GetBounds(solid);
+                if (!bounds.HasValue || !this.IsValid(bounds.Value)) continue;
 
-                colliderData.Add((bounds.Value, material));
+                boxes.Add(new ColliderBox(bounds.Value, material));
             }
 
-            int colliderId = 0;
-            List<(Bounds bounds, string material)> merged = this.MergeColliders(colliderData);
-            foreach (var entry in merged) this.CreateColliderObject(entry, colliderId++, colliderRoot);
-            foreach (var entry in orientedData) this.CreateOrientedColliderObject(entry.box, entry.material, colliderId++, colliderRoot);
+            List<ColliderBox> merged = this.MergeColliders(boxes);
+
+            int id = 0;
+            foreach (ColliderBox entry in merged) this.CreateCollider(entry, id++, parent);
+            foreach (var entry in rotated) this.CreateCollider(entry.box, entry.material, id++, parent);
         }
 
-        private List<(Bounds bounds, string material)> MergeColliders(List<(Bounds bounds, string material)> input) {
-            List<(Bounds bounds, string material)> result = new List<(Bounds, string)>();
-            foreach (IGrouping<string, (Bounds bounds, string material)> group in input.GroupBy(x => x.material))
+        private List<ColliderBox> MergeColliders(List<ColliderBox> colliders) {
+            List<ColliderBox> merged = new List<ColliderBox>();
+            foreach (IGrouping<string, ColliderBox> group in colliders.GroupBy(x => x.material))
             {
                 List<Bounds> boxes = group.Select(x => x.bounds).ToList();
-                VMFImporter.MergeBoxesInPlace(boxes);
-                foreach (Bounds b in boxes) result.Add((b, group.Key));
+                VMFImporter.MergeBoxes(boxes);
+                foreach (Bounds box in boxes) merged.Add(new ColliderBox(box, group.Key));
             }
-            return result;
+            return merged;
         }
 
-        private static void MergeBoxesInPlace(List<Bounds> boxes) {
+        private static void MergeBoxes(List<Bounds> boxes) {
             int i = 0;
             while (i < boxes.Count)
             {
                 bool merged = false;
                 for (int j = i + 1; j < boxes.Count; j++)
                 {
-                    if (!VMFImporter.TryMergeBounds(boxes[i], boxes[j], out Bounds result)) continue;
+                    if (!VMFImporter.CanMerge(boxes[i], boxes[j], out Bounds box)) continue;
 
-                    boxes[i] = result;
+                    boxes[i] = box;
                     boxes.RemoveAt(j);
+
                     merged = true;
                     break;
                 }
@@ -244,48 +247,48 @@ namespace FailCake.VMF
             }
         }
 
-        private static bool TryMergeBounds(Bounds a, Bounds b, out Bounds result) {
-            const float eps = 0.001f;
+        private static bool CanMerge(Bounds a, Bounds b, out Bounds merged) {
+            const float extr = 0.001F;
 
-            if (VMFImporter.Contains(a, b, eps)) { result = a; return true; }
-            if (VMFImporter.Contains(b, a, eps)) { result = b; return true; }
+            if (VMFImporter.Contains(a, b, extr)) { merged = a; return true; }
+            if (VMFImporter.Contains(b, a, extr)) { merged = b; return true; }
 
             for (int axis = 0; axis < 3; axis++)
             {
                 int ax1 = (axis + 1) % 3;
                 int ax2 = (axis + 2) % 3;
 
-                if (Mathf.Abs(a.min[ax1] - b.min[ax1]) > eps) continue;
-                if (Mathf.Abs(a.max[ax1] - b.max[ax1]) > eps) continue;
-                if (Mathf.Abs(a.min[ax2] - b.min[ax2]) > eps) continue;
-                if (Mathf.Abs(a.max[ax2] - b.max[ax2]) > eps) continue;
+                if (Mathf.Abs(a.min[ax1] - b.min[ax1]) > extr) continue;
+                if (Mathf.Abs(a.max[ax1] - b.max[ax1]) > extr) continue;
+                if (Mathf.Abs(a.min[ax2] - b.min[ax2]) > extr) continue;
+                if (Mathf.Abs(a.max[ax2] - b.max[ax2]) > extr) continue;
 
-                if (a.max[axis] < b.min[axis] - eps) continue;
-                if (b.max[axis] < a.min[axis] - eps) continue;
+                if (a.max[axis] < b.min[axis] - extr) continue;
+                if (b.max[axis] < a.min[axis] - extr) continue;
 
                 Vector3 min = Vector3.Min(a.min, b.min);
                 Vector3 max = Vector3.Max(a.max, b.max);
-                result = new Bounds((min + max) * 0.5f, max - min);
+                merged = new Bounds((min + max) * 0.5F, max - min);
                 return true;
             }
 
-            result = default;
+            merged = default;
             return false;
         }
 
-        private static bool Contains(Bounds outer, Bounds inner, float eps) {
-            return outer.min.x <= inner.min.x + eps && outer.max.x >= inner.max.x - eps
-                && outer.min.y <= inner.min.y + eps && outer.max.y >= inner.max.y - eps
-                && outer.min.z <= inner.min.z + eps && outer.max.z >= inner.max.z - eps;
+        private static bool Contains(Bounds outer, Bounds inner, float extr) {
+            return outer.min.x <= inner.min.x + extr && outer.max.x >= inner.max.x - extr
+                && outer.min.y <= inner.min.y + extr && outer.max.y >= inner.max.y - extr
+                && outer.min.z <= inner.min.z + extr && outer.max.z >= inner.max.z - extr;
         }
 
-        private Bounds? GetBoundsForSolid(VMFSolid solid) {
+        private Bounds? GetBounds(VMFSolid solid) {
             if (solid?.sides == null || solid.sides.Count == 0) return null;
 
-            Matrix4x4 transform = VMFMesh.GetDefaultTransform();
+            Matrix4x4 transform = VMFMesh.GetTransform();
             Vector3 min = Vector3.positiveInfinity;
             Vector3 max = Vector3.negativeInfinity;
-            bool hasVertex = false;
+            bool found = false;
 
             foreach (VMFSide side in solid.sides)
             {
@@ -298,62 +301,62 @@ namespace FailCake.VMF
                     Vector3 pos = transform.MultiplyPoint3x4(vert.position);
                     min = Vector3.Min(min, pos);
                     max = Vector3.Max(max, pos);
-                    hasVertex = true;
+                    found = true;
                 }
             }
 
-            if (!hasVertex) return null;
-            return new Bounds((min + max) * 0.5f, max - min);
+            if (!found) return null;
+            return new Bounds((min + max) * 0.5F, max - min);
         }
 
-        private bool IsBoundsValid(Bounds bounds) {
-            return bounds.size is { x: >= 0.01f, y: >= 0.01f, z: >= 0.01f };
+        private bool IsValid(Bounds bounds) {
+            return bounds.size is { x: >= 0.01F, y: >= 0.01F, z: >= 0.01F };
         }
 
-        private void CreateColliderObject((Bounds bounds, string material) data, int solidId, GameObject colliderRoot) {
-            GameObject colliderObj = new GameObject($"collider_{solidId}");
+        private void CreateCollider(ColliderBox data, int id, GameObject parent) {
+            GameObject obj = new GameObject($"collider_{id}");
 
-            int collisionLayer = LayerMask.NameToLayer(VMFImporter.Settings.collisionMask);
-            if (collisionLayer != -1) colliderObj.layer = collisionLayer;
+            int layer = LayerMask.NameToLayer(VMFImporter.Settings.collisionMask);
+            if (layer != -1) obj.layer = layer;
 
-            colliderObj.transform.SetParent(colliderRoot.transform, false);
-            colliderObj.transform.position = data.bounds.center;
-            colliderObj.isStatic = true;
+            obj.transform.SetParent(parent.transform, false);
+            obj.transform.position = data.bounds.center;
+            obj.isStatic = true;
 
-            BoxCollider boxCollider = colliderObj.AddComponent<BoxCollider>();
-            boxCollider.center = Vector3.zero;
-            boxCollider.size = data.bounds.size;
+            BoxCollider collider = obj.AddComponent<BoxCollider>();
+            collider.center = Vector3.zero;
+            collider.size = data.bounds.size;
 
-            this.AddMaterialComponent(colliderObj, data.material);
+            this.AddMaterial(obj, data.material);
         }
 
-        private void CreateOrientedColliderObject(OrientedBox box, string material, int solidId, GameObject colliderRoot) {
-            GameObject colliderObj = new GameObject($"collider_{solidId}");
+        private void CreateCollider(OrientedBox box, string material, int id, GameObject parent) {
+            GameObject obj = new GameObject($"collider_{id}");
 
-            int collisionLayer = LayerMask.NameToLayer(VMFImporter.Settings.collisionMask);
-            if (collisionLayer != -1) colliderObj.layer = collisionLayer;
+            int layer = LayerMask.NameToLayer(VMFImporter.Settings.collisionMask);
+            if (layer != -1) obj.layer = layer;
 
-            colliderObj.transform.SetParent(colliderRoot.transform, false);
-            colliderObj.transform.localPosition = box.center;
-            colliderObj.transform.localRotation = box.rotation;
-            colliderObj.isStatic = true;
+            obj.transform.SetParent(parent.transform, false);
+            obj.transform.localPosition = box.center;
+            obj.transform.localRotation = box.rotation;
+            obj.isStatic = true;
 
-            BoxCollider boxCollider = colliderObj.AddComponent<BoxCollider>();
-            boxCollider.center = Vector3.zero;
-            boxCollider.size = box.size;
+            BoxCollider collider = obj.AddComponent<BoxCollider>();
+            collider.center = Vector3.zero;
+            collider.size = box.size;
 
-            this.AddMaterialComponent(colliderObj, material);
+            this.AddMaterial(obj, material);
         }
 
-        private bool IsOrientedBoxValid(OrientedBox box) {
-            return box.size is { x: >= 0.01f, y: >= 0.01f, z: >= 0.01f };
+        private bool IsValid(OrientedBox box) {
+            return box.size is { x: >= 0.01F, y: >= 0.01F, z: >= 0.01F };
         }
 
-        private bool TryGetOrientedBox(VMFSolid solid, out OrientedBox box) {
+        private bool IsBox(VMFSolid solid, out OrientedBox box) {
             box = default;
             if (solid?.sides is not { Count: >= 3 }) return false;
 
-            Matrix4x4 transform = VMFMesh.GetDefaultTransform();
+            Matrix4x4 transform = VMFMesh.GetTransform();
 
             List<Vector3> corners = new List<Vector3>();
             List<Vector3> axes = new List<Vector3>();
@@ -362,20 +365,20 @@ namespace FailCake.VMF
             {
                 if (side == null || side.isDisplacement || side.vertices is not { Count: >= 3 }) return false;
 
-                Vector3 normal = VMFImporter.GetSideNormal(side, transform);
+                Vector3 normal = VMFImporter.GetNormal(side, transform);
                 if (normal == Vector3.zero) return false;
 
-                VMFImporter.AddUniqueAxis(axes, normal);
+                VMFImporter.AddAxis(axes, normal);
 
                 foreach (Vertex vert in side.vertices)
                 {
                     if (vert == null) continue;
-                    VMFImporter.AddUniqueCorner(corners, transform.MultiplyPoint3x4(vert.position));
+                    VMFImporter.AddCorner(corners, transform.MultiplyPoint3x4(vert.position));
                 }
             }
 
             if (corners.Count != 8 || axes.Count != 3) return false;
-            if (!VMFImporter.AreOrthogonal(axes[0], axes[1], axes[2])) return false;
+            if (!VMFImporter.IsOrthogonal(axes[0], axes[1], axes[2])) return false;
 
             Quaternion rotation = Quaternion.LookRotation(axes[2], axes[1]);
 
@@ -388,12 +391,12 @@ namespace FailCake.VMF
 
             foreach (Vector3 corner in corners)
             {
-                Vector3 projected = new Vector3(Vector3.Dot(corner, right), Vector3.Dot(corner, up), Vector3.Dot(corner, forward));
-                min = Vector3.Min(min, projected);
-                max = Vector3.Max(max, projected);
+                Vector3 pos = new Vector3(Vector3.Dot(corner, right), Vector3.Dot(corner, up), Vector3.Dot(corner, forward));
+                min = Vector3.Min(min, pos);
+                max = Vector3.Max(max, pos);
             }
 
-            const float tol = 0.001f;
+            const float tol = 0.001F;
             foreach (Vector3 corner in corners)
             {
                 float r = Vector3.Dot(corner, right);
@@ -403,77 +406,88 @@ namespace FailCake.VMF
                 bool onR = Mathf.Abs(r - min.x) <= tol || Mathf.Abs(r - max.x) <= tol;
                 bool onU = Mathf.Abs(u - min.y) <= tol || Mathf.Abs(u - max.y) <= tol;
                 bool onF = Mathf.Abs(f - min.z) <= tol || Mathf.Abs(f - max.z) <= tol;
+
                 if (!onR || !onU || !onF) return false;
             }
 
-            Vector3 mid = (min + max) * 0.5f;
-            box = new OrientedBox(right * mid.x + up * mid.y + forward * mid.z, max - min, rotation);
+            Vector3 center = (min + max) * 0.5F;
+            box = new OrientedBox(right * center.x + up * center.y + forward * center.z, max - min, rotation);
             return true;
         }
 
-        private static Vector3 GetSideNormal(VMFSide side, Matrix4x4 transform) {
-            List<Vector3> polygon = new List<Vector3>();
+        private static Vector3 GetNormal(VMFSide side, Matrix4x4 transform) {
+            List<Vector3> points = new List<Vector3>();
             foreach (Vertex vert in side.vertices)
             {
                 if (vert == null) continue;
-                VMFImporter.AddUniqueCorner(polygon, transform.MultiplyPoint3x4(vert.position));
+                VMFImporter.AddCorner(points, transform.MultiplyPoint3x4(vert.position));
             }
 
-            if (polygon.Count < 3) return Vector3.zero;
+            if (points.Count < 3) return Vector3.zero;
 
             Vector3 normal = Vector3.zero;
-            for (int i = 0; i < polygon.Count; i++)
+            for (int i = 0; i < points.Count; i++)
             {
-                Vector3 current = polygon[i];
-                Vector3 next = polygon[(i + 1) % polygon.Count];
+                Vector3 current = points[i];
+                Vector3 next = points[(i + 1) % points.Count];
 
                 normal.x += (current.y - next.y) * (current.z + next.z);
                 normal.y += (current.z - next.z) * (current.x + next.x);
                 normal.z += (current.x - next.x) * (current.y + next.y);
             }
 
-            return normal.sqrMagnitude > 1e-10f ? normal.normalized : Vector3.zero;
+            return normal.sqrMagnitude > 1e-10F ? normal.normalized : Vector3.zero;
         }
 
-        private static void AddUniqueAxis(List<Vector3> axes, Vector3 normal) {
+        private static void AddAxis(List<Vector3> axes, Vector3 normal) {
             foreach (Vector3 axis in axes)
-                if (Mathf.Abs(Vector3.Dot(axis, normal)) > 0.999f) return;
+                if (Mathf.Abs(Vector3.Dot(axis, normal)) > 0.999F) return;
 
             axes.Add(normal);
         }
 
-        private static void AddUniqueCorner(List<Vector3> corners, Vector3 position) {
+        private static void AddCorner(List<Vector3> corners, Vector3 pos) {
             foreach (Vector3 corner in corners)
-                if ((corner - position).sqrMagnitude < 1e-8f) return;
+                if ((corner - pos).sqrMagnitude < 1e-8F) return;
 
-            corners.Add(position);
+            corners.Add(pos);
         }
 
-        private static bool AreOrthogonal(Vector3 a, Vector3 b, Vector3 c) {
-            const float tol = 0.02f;
+        private static bool IsOrthogonal(Vector3 a, Vector3 b, Vector3 c) {
+            const float tol = 0.02F;
             return Mathf.Abs(Vector3.Dot(a, b)) < tol
                 && Mathf.Abs(Vector3.Dot(b, c)) < tol
                 && Mathf.Abs(Vector3.Dot(a, c)) < tol;
         }
 
-        private static bool IsWorldAligned(Vector3 v) {
-            const float tol = 0.001f;
+        private static bool IsAligned(Vector3 v) {
+            const float tol = 0.001F;
             int alignedAxes = 0;
 
-            if (Mathf.Abs(Mathf.Abs(v.x) - 1f) < tol) alignedAxes++;
+            if (Mathf.Abs(Mathf.Abs(v.x) - 1F) < tol) alignedAxes++;
             else if (Mathf.Abs(v.x) > tol) return false;
 
-            if (Mathf.Abs(Mathf.Abs(v.y) - 1f) < tol) alignedAxes++;
+            if (Mathf.Abs(Mathf.Abs(v.y) - 1F) < tol) alignedAxes++;
             else if (Mathf.Abs(v.y) > tol) return false;
 
-            if (Mathf.Abs(Mathf.Abs(v.z) - 1f) < tol) alignedAxes++;
+            if (Mathf.Abs(Mathf.Abs(v.z) - 1F) < tol) alignedAxes++;
             else if (Mathf.Abs(v.z) > tol) return false;
 
             return alignedAxes == 1;
         }
 
-        private readonly struct OrientedBox
+        private readonly struct ColliderBox
         {
+            public readonly Bounds bounds;
+            public readonly string material;
+
+            public ColliderBox(Bounds bounds, string material) {
+                this.bounds = bounds;
+                this.material = material;
+            }
+        }
+
+        private readonly struct OrientedBox {
             public readonly Vector3 center;
             public readonly Vector3 size;
             public readonly Quaternion rotation;
@@ -484,320 +498,312 @@ namespace FailCake.VMF
                 this.rotation = rotation;
             }
 
-            public bool IsRotated =>
-                !(VMFImporter.IsWorldAligned(this.rotation * Vector3.right)
-                  && VMFImporter.IsWorldAligned(this.rotation * Vector3.up)
-                  && VMFImporter.IsWorldAligned(this.rotation * Vector3.forward));
+            public bool IsRotated => !(VMFImporter.IsAligned(this.rotation * Vector3.right)
+                  && VMFImporter.IsAligned(this.rotation * Vector3.up)
+                  && VMFImporter.IsAligned(this.rotation * Vector3.forward));
         }
 
-        private void AddMaterialComponent(GameObject colliderObj, string material) {
+        private void AddMaterial(GameObject obj, string material) {
             if (string.IsNullOrEmpty(material) || material == "default") return;
 
             if (material.Contains("LAYER_TEXTURE", StringComparison.OrdinalIgnoreCase))
             {
-                VMFLayerMaterial layerMaterial = colliderObj.AddComponent<VMFLayerMaterial>();
-                layerMaterial.layer = VMFUtils.ExtractLayerMaterial(material);
+                VMFLayerMaterial mat = obj.AddComponent<VMFLayerMaterial>();
+                mat.layer = VMFUtils.GetLayer(material);
             }
             else
             {
-                VMFBoxMaterial vmfMaterial = colliderObj.AddComponent<VMFBoxMaterial>();
-                vmfMaterial.materialType = VMFMaterials.GetMaterialTexture(material);
+                VMFBoxMaterial mat = obj.AddComponent<VMFBoxMaterial>();
+                mat.materialType = VMFMaterials.GetMaterial(material);
             }
         }
 
-        private string GetDominantMaterial(VMFSolid solid) {
+        private string GetMainMaterial(VMFSolid solid) {
             if (solid?.sides == null || solid.sides.Count == 0) return null;
 
-            var filteredSides = solid.sides
-                .Where(side =>
-                    !side.isTool &&
-                    !string.IsNullOrEmpty(side.material) &&
-                    (!VMFImporter.Settings.HasMaterialOverride(side.material) ||
-                     side.material.Contains("LAYER_TEXTURE", StringComparison.OrdinalIgnoreCase))
+            var sides = solid.sides
+                .Where(side =>!side.isTool && !string.IsNullOrEmpty(side.material) &&
+                    (!VMFImporter.Settings.HasMaterialOverride(side.material) || side.material.Contains("LAYER_TEXTURE", StringComparison.OrdinalIgnoreCase))
                 );
 
-            if (!filteredSides.Any()) return null;
+            if (!sides.Any()) return null;
 
-            var materialWithMaxCount = filteredSides
-                .GroupBy(side => side.material)
+            var top = sides.GroupBy(side => side.material)
                 .Select(g => new { Material = g.Key, Count = g.Count() })
                 .OrderByDescending(x => x.Count)
                 .FirstOrDefault();
 
-            return materialWithMaxCount?.Material;
+            return top?.Material;
         }
 
         #endregion
 
         #region ENTITIES
 
-        private void ParseEntities(GameObject rootModel) {
+        private void CreateEntities(GameObject root) {
             if (!this.GenerateEntities) return;
 
             List<VMFDataBlock> entities = this._vmfWorld.GetEntities();
             if (entities is not { Count: > 0 }) return;
 
-            Dictionary<string, GameObject> entityOverrides = VMFImporter.Settings.GetEntityOverrides();
-            Matrix4x4 transformMatrix = VMFMesh.GetDefaultTransform();
+            Dictionary<string, GameObject> overrides = VMFImporter.Settings.GetEntityOverrides();
+            Matrix4x4 mtx = VMFMesh.GetTransform();
 
-            foreach (VMFDataBlock entity in entities) 
-				this.TryCreateEntity(entity, entityOverrides, transformMatrix, rootModel);
+            foreach (VMFDataBlock entity in entities)
+                this.CreateEntity(entity, overrides, mtx, root);
         }
 
-        private bool TryCreateEntity(VMFDataBlock entity, Dictionary<string, GameObject> entityOverrides,
-            Matrix4x4 transformMatrix, GameObject rootModel) {
-            string classname = entity.GetSingle("classname") as string;
+        private bool CreateEntity(VMFDataBlock entity, Dictionary<string, GameObject> overrides, Matrix4x4 mtx, GameObject root) {
+            string classname = entity.Get("classname") as string;
 
             if (string.IsNullOrEmpty(classname)) return false;
-            if (classname.StartsWith("func_", StringComparison.OrdinalIgnoreCase)) return false; // FUNC_ are custom blocks with code attached to them
+            if (classname.StartsWith("func_", StringComparison.OrdinalIgnoreCase)) return false;
 
-            string id = entity.GetSingle("id") as string;
+            string id = entity.Get("id") as string;
             if (string.IsNullOrEmpty(id))
             {
-                Debug.LogWarning($"Entity of type '{classname}' found without ID, skipping");
+                Debug.LogWarning($"Entity of type '{classname}' no ID, skipping");
                 return false;
             }
 
-            string positionStr = entity.GetSingle("origin") as string;
-            if (string.IsNullOrEmpty(positionStr))
+            string origin = entity.Get("origin") as string;
+            if (string.IsNullOrEmpty(origin))
             {
-                Debug.LogWarning($"Entity '{classname}' (ID: {id}) found without origin, skipping");
+                Debug.LogWarning($"Entity '{classname}' -> '{id}' no origin, skipping");
                 return false;
             }
 
             try
             {
-                GameObject createdEntity = this.CreateEntityGameObject(classname, id, entityOverrides);
-                if (!createdEntity) return false;
+                GameObject obj = this.CreateEntityObject(classname, id, overrides);
+                if (!obj) return false;
 
-                createdEntity.transform.SetParent(rootModel.transform, false);
-                createdEntity.transform.localPosition = transformMatrix.MultiplyPoint3x4(VMFUtils.ParseVector(positionStr));
-                createdEntity.transform.localRotation = Quaternion.identity;
+                obj.transform.SetParent(root.transform, false);
+                obj.transform.localPosition = mtx.MultiplyPoint3x4(VMFUtils.ParseVector(origin));
+                obj.transform.localRotation = Quaternion.identity;
 
                 return true;
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error creating entity '{classname}' (ID: {id}): {ex.Message}");
+                Debug.LogError($"Error creating entity '{classname}' -> '{id}': {ex.Message}");
                 return false;
             }
         }
 
-        private GameObject CreateEntityGameObject(string classname, string id, Dictionary<string, GameObject> entityOverrides) {
-            string entityName = $"{classname}_{id}";
-            if (!entityOverrides.TryGetValue(classname, out GameObject prefab)) return new GameObject(entityName);
+        private GameObject CreateEntityObject(string classname, string id, Dictionary<string, GameObject> overrides) {
+            string name = $"{classname}_{id}";
+            if (!overrides.TryGetValue(classname, out GameObject prefab)) return new GameObject(name);
 
-            GameObject createdEntity = PrefabUtility.InstantiatePrefab(prefab) as GameObject;
-            if (!createdEntity) return null;
+            GameObject obj = PrefabUtility.InstantiatePrefab(prefab) as GameObject;
+            if (!obj) return null;
 
-            createdEntity.name = entityName;
-            return createdEntity;
+            obj.name = name;
+            return obj;
         }
 
-        private List<VMFSolid> ParseSolids(List<VMFDataBlock> rawSolids) {
-            if (rawSolids is not { Count: > 0 }) return null;
+        private List<VMFSolid> ParseSolids(List<VMFDataBlock> blocks) {
+            if (blocks is not { Count: > 0 }) return null;
 
-            List<VMFSolid> vmfSolids = new List<VMFSolid>();
-            foreach (VMFDataBlock solidBlock in rawSolids)
+            List<VMFSolid> solids = new List<VMFSolid>();
+            foreach (VMFDataBlock block in blocks)
                 try
                 {
-                    VMFSolid solid = this.BuildSolid(solidBlock);
-                    if (solid != null) vmfSolids.Add(solid);
+                    VMFSolid solid = this.ParseSolid(block);
+                    if (solid != null) solids.Add(solid);
                 }
                 catch (Exception ex)
                 {
-                    Debug.LogError($"Error building solid from block: {ex.Message}");
+                    Debug.LogError($"Error parsing solid: {ex.Message}");
                 }
 
-            return vmfSolids.Count > 0 ? vmfSolids : null;
+            return solids.Count > 0 ? solids : null;
         }
 
-        private VMFSolid BuildSolid(VMFDataBlock solidBlock) {
-            if (solidBlock == null) return null;
-            VMFSolid solid = new VMFSolid { ID = solidBlock.ID };
+        private VMFSolid ParseSolid(VMFDataBlock block) {
+            if (block == null) return null;
+            VMFSolid solid = new VMFSolid { id = block.id };
 
             try
             {
-                if (solid.AddSides(solidBlock, this.GenerateTextures) && solid.sides?.Count > 0) return solid;
+                if (solid.AddSides(block, this.GenerateTextures) && solid.sides?.Count > 0) return solid;
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error adding sides to solid {solid.ID}: {ex.Message}");
+                Debug.LogError($"Error adding sides on solid '{solid.id}': {ex.Message}");
             }
 
             return null;
         }
 
-        private void GenerateModel(AssetImportContext ctx, GameObject modelObject, Dictionary<string, List<VMFSide>> groupedSolids, Dictionary<string, TextureArrayInfo> sharedTextureArrays = null,
-            List<Material> sharedMaterials = null) {
-            if (groupedSolids is not { Count: > 0 }) return;
+        private void GenerateModel(AssetImportContext ctx, GameObject obj, Dictionary<string, List<VMFSide>> groups, Dictionary<string, TextureArrayInfo> textures = null, List<Material> sharedMaterials = null) {
+            if (groups is not { Count: > 0 }) return;
 
             try
             {
                 VMFMaterials vmfMaterials = null;
-                if (this.GenerateTextures && this.GenerateMaterialData) vmfMaterials = modelObject.AddComponent<VMFMaterials>();
+                if (this.GenerateTextures && this.GenerateMaterialData) vmfMaterials = obj.AddComponent<VMFMaterials>();
 
                 List<Material> materials = null;
                 if (this.GenerateTextures) materials = sharedMaterials?.Count > 0 ? sharedMaterials : new List<Material>();
 
-                Mesh combinedMesh;
-                if (this.GenerateTextures && sharedTextureArrays != null)
+                Mesh combined;
+                if (this.GenerateTextures && textures != null)
                 {
-                    combinedMesh = VMFMesh.GenerateMeshWithSharedTextures(groupedSolids, sharedTextureArrays);
+                    combined = VMFMesh.GenerateMesh(groups, textures);
 
-                    if (vmfMaterials) this.PopulateSharedMaterialDictionary(vmfMaterials, groupedSolids, sharedTextureArrays);
-                    if (materials != null && combinedMesh) materials = this.CreateMaterialsForSharedArrays(sharedMaterials, groupedSolids, sharedTextureArrays);
+                    if (vmfMaterials) this.FillMaterials(vmfMaterials, groups, textures);
+                    if (materials != null && combined) materials = this.GetSubmeshMaterials(sharedMaterials, groups, textures);
                 }
                 else
-                    combinedMesh = VMFMesh.GenerateMeshWithSharedTextures(groupedSolids, null);
+                    combined = VMFMesh.GenerateMesh(groups, null);
 
-                if (!combinedMesh)
+                if (!combined)
                 {
-                    Debug.LogError($"Failed to generate mesh for {modelObject.name}");
+                    Debug.LogError($"Failed to generate mesh '{obj.name}'");
                     return;
                 }
 
-                Mesh finalMesh = this.SimplifyMesh(combinedMesh);
-                finalMesh.name = "default";
+                Mesh mesh = this.Simplify(combined);
+                mesh.name = "default";
                 
-                if(this.GenerateUVLightmap) Unwrapping.GenerateSecondaryUVSet(finalMesh);
+                if(this.GenerateUVLightmap) Unwrapping.GenerateSecondaryUVSet(mesh);
 
-                ctx.AddObjectToAsset(finalMesh.name, finalMesh);
-                this.SetupMeshComponents(modelObject, finalMesh, materials, vmfMaterials);
+                ctx.AddObjectToAsset(mesh.name, mesh);
+                this.SetupMesh(obj, mesh, materials, vmfMaterials);
 
-                finalMesh.UploadMeshData(!this.IsReadable);
+                mesh.UploadMeshData(!this.IsReadable);
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error generating model for {modelObject.name}: {ex.Message}");
+                Debug.LogError($"Error generating model '{obj.name}': {ex.Message}");
             }
         }
 
-        private Mesh SimplifyMesh(Mesh originalMesh) {
+        private Mesh Simplify(Mesh mesh) {
             try
             {
-                MeshSimplifier meshSimplifier = new MeshSimplifier();
-                meshSimplifier.Initialize(originalMesh);
-                meshSimplifier.SimplifyMesh(this.Quality);
+                MeshSimplifier simplifier = new MeshSimplifier();
+                simplifier.Initialize(mesh);
+                simplifier.SimplifyMesh(this.Quality);
 
-                return meshSimplifier.ToMesh();
+                return simplifier.ToMesh();
             }
             catch (Exception ex)
             {
-                Debug.LogWarning($"Mesh simplification failed, using original mesh: {ex.Message}");
-                return originalMesh;
+                Debug.LogWarning($"Failed to simplify mesh -> {ex.Message}");
+                return mesh;
             }
         }
 
-        private void SetupMeshComponents(GameObject modelObject, Mesh mesh, List<Material> materials, VMFMaterials vmfMaterials) {
-            MeshFilter meshFilter = modelObject.AddComponent<MeshFilter>();
-            meshFilter.mesh = mesh;
+        private void SetupMesh(GameObject obj, Mesh mesh, List<Material> materials, VMFMaterials vmfMaterials) {
+            MeshFilter filter = obj.AddComponent<MeshFilter>();
+            filter.mesh = mesh;
 
             if (!this.GenerateTextures || materials == null) return;
 
-            MeshRenderer meshRenderer = modelObject.AddComponent<MeshRenderer>();
-            meshRenderer.materials = materials.ToArray();
-            meshRenderer.staticShadowCaster = true;
+            MeshRenderer renderer = obj.AddComponent<MeshRenderer>();
+            renderer.materials = materials.ToArray();
+            renderer.staticShadowCaster = true;
 
             if (!vmfMaterials) return;
 
-            vmfMaterials.meshFilter = meshFilter;
+            vmfMaterials.meshFilter = filter;
             EditorUtility.SetDirty(vmfMaterials);
         }
 
-        private Dictionary<string, List<VMFSide>> GroupSolidsByMaterial(List<VMFSolid> solids) {
-            Dictionary<string, List<VMFSide>> materialGroups = new Dictionary<string, List<VMFSide>>();
+        private Dictionary<string, List<VMFSide>> GroupByMaterial(List<VMFSolid> solids) {
+            Dictionary<string, List<VMFSide>> groups = new Dictionary<string, List<VMFSide>>();
             if (solids == null || solids.Count == 0) return null;
 
             foreach (VMFSolid solid in solids)
             {
                 foreach (VMFSide side in solid.sides)
                 {
-                    if (side.isTool) continue; // Tool sides are collision-only, never rendered
+                    if (side.isTool) continue;
 
-                    string materialKey = this.GenerateTextures ? side.material : "__IGNORE__";
+                    string material = this.GenerateTextures ? side.material : "__IGNORE__";
 
-                    if (string.IsNullOrEmpty(materialKey)) continue;
-                    if (!materialGroups.TryGetValue(materialKey, out List<VMFSide> sidesList))
+                    if (string.IsNullOrEmpty(material)) continue;
+                    if (!groups.TryGetValue(material, out List<VMFSide> list))
                     {
-                        sidesList = new List<VMFSide>();
-                        materialGroups[materialKey] = sidesList;
+                        list = new List<VMFSide>();
+                        groups[material] = list;
                     }
 
-                    sidesList.Add(side);
+                    list.Add(side);
                 }
             }
 
-            return materialGroups.Count > 0 ? materialGroups : null;
+            return groups.Count > 0 ? groups : null;
         }
 
-        private Dictionary<string, TextureArrayInfo> CreateSharedTextureArrays(AssetImportContext ctx, List<VMFSolid> worldSolids, List<VMFSolid> entitySolids, ref List<Material> sharedMaterials) {
-            HashSet<string> allMaterials = new HashSet<string>();
+        private Dictionary<string, TextureArrayInfo> CreateTextureArrays(AssetImportContext ctx, List<VMFSolid> worldSolids, List<VMFSolid> entitySolids, ref List<Material> sharedMaterials) {
+            HashSet<string> materials = new HashSet<string>();
 
             if (worldSolids?.Count > 0)
             {
-                Dictionary<string, List<VMFSide>> worldMaterials = this.GroupSolidsByMaterial(worldSolids);
-                if (worldMaterials != null)
-                    foreach (string material in worldMaterials.Keys)
-                        allMaterials.Add(material);
+                Dictionary<string, List<VMFSide>> world = this.GroupByMaterial(worldSolids);
+                if (world != null)
+                    foreach (string material in world.Keys)
+                        materials.Add(material);
             }
 
             if (entitySolids?.Count > 0)
             {
-                Dictionary<string, List<VMFSide>> entityMaterials = this.GroupSolidsByMaterial(entitySolids);
-                if (entityMaterials != null)
-                    foreach (string material in entityMaterials.Keys)
-                        allMaterials.Add(material);
+                Dictionary<string, List<VMFSide>> entities = this.GroupByMaterial(entitySolids);
+                if (entities != null)
+                    foreach (string material in entities.Keys)
+                        materials.Add(material);
             }
 
-            if (allMaterials.Count == 0) return new Dictionary<string, TextureArrayInfo>();
+            if (materials.Count == 0) return new Dictionary<string, TextureArrayInfo>();
 
-            Dictionary<MaterialType, List<string>> groupedMaterials = VMFTextures.GroupMaterials(allMaterials);
-            Dictionary<MaterialType, List<List<string>>> materialBatches = VMFTextures.BatchMaterials(groupedMaterials);
+            Dictionary<MaterialType, List<string>> groups = VMFTextures.GroupMaterials(materials);
+            Dictionary<MaterialType, List<List<string>>> batches = VMFTextures.BatchMaterials(groups);
 
-            return VMFTextures.CreateTextureArrays(ctx, materialBatches, ref sharedMaterials);
+            return VMFTextures.CreateTextureArrays(ctx, batches, ref sharedMaterials);
         }
 
-        private void PopulateSharedMaterialDictionary(VMFMaterials vmfMaterials, Dictionary<string, List<VMFSide>> groupedSolids, Dictionary<string, TextureArrayInfo> sharedTextureArrays) {
-            foreach (KeyValuePair<string, List<VMFSide>> materialGroup in groupedSolids)
+        private void FillMaterials(VMFMaterials vmfMaterials, Dictionary<string, List<VMFSide>> groups, Dictionary<string, TextureArrayInfo> textures) {
+            foreach (KeyValuePair<string, List<VMFSide>> group in groups)
             {
-                string materialName = materialGroup.Key;
-                if (sharedTextureArrays.TryGetValue(materialName, out TextureArrayInfo arrayInfo))
+                string name = group.Key;
+                if (textures.TryGetValue(name, out TextureArrayInfo info))
                 {
-                    VMFMaterial materialType = VMFMaterials.GetMaterialTexture(materialName);
-                    byte byteArrayIndex = (byte)arrayInfo.ArrayIndex;
-                    byte byteTextureIndex = (byte)arrayInfo.TextureIndex;
+                    VMFMaterial type = VMFMaterials.GetMaterial(name);
 
-                    if (!vmfMaterials.materialDictionary.TryGetValue(byteArrayIndex,
-                            out SerializedDictionary<byte, VMFMaterial> textureMaterials))
-                    {
-                        textureMaterials = new SerializedDictionary<byte, VMFMaterial>();
-                        vmfMaterials.materialDictionary[byteArrayIndex] = textureMaterials;
+                    byte arrayIndex = (byte)info.arrayIndex;
+                    byte textureIndex = (byte)info.textureIndex;
+
+                    if (!vmfMaterials.materialDictionary.TryGetValue(arrayIndex, out SerializedDictionary<byte, VMFMaterial> types)) {
+                        types = new SerializedDictionary<byte, VMFMaterial>();
+                        vmfMaterials.materialDictionary[arrayIndex] = types;
                     }
 
-                    textureMaterials[byteTextureIndex] = materialType;
+                    types[textureIndex] = type;
                 }
             }
         }
 
-        private List<Material> CreateMaterialsForSharedArrays(List<Material> sharedMaterials, Dictionary<string, List<VMFSide>> groupedSolids, Dictionary<string, TextureArrayInfo> sharedTextureArrays) {
-            Dictionary<int, Material> submeshMaterials = new Dictionary<int, Material>();
-            foreach (KeyValuePair<string, List<VMFSide>> materialGroup in groupedSolids)
+        private List<Material> GetSubmeshMaterials(List<Material> materials, Dictionary<string, List<VMFSide>> groups, Dictionary<string, TextureArrayInfo> textures) {
+            Dictionary<int, Material> used = new Dictionary<int, Material>();
+            foreach (KeyValuePair<string, List<VMFSide>> group in groups)
             {
-                string materialName = materialGroup.Key;
-                if (sharedTextureArrays.TryGetValue(materialName, out TextureArrayInfo arrayInfo))
+                string name = group.Key;
+                if (textures.TryGetValue(name, out TextureArrayInfo info))
                 {
-                    int arrayIndex = arrayInfo.ArrayIndex;
-                    if (arrayIndex < sharedMaterials.Count && !submeshMaterials.ContainsKey(arrayIndex)) submeshMaterials[arrayIndex] = sharedMaterials[arrayIndex];
+                    int index = info.arrayIndex;
+                    if (index < materials.Count && !used.ContainsKey(index)) used[index] = materials[index];
                 }
             }
 
-            List<Material> materialsForSubmeshes = new List<Material>();
-            List<int> sortedIndices = new List<int>(submeshMaterials.Keys);
-            sortedIndices.Sort();
+            List<Material> result = new List<Material>();
+            List<int> indices = new List<int>(used.Keys);
+            indices.Sort();
 
-            foreach (int arrayIndex in sortedIndices) materialsForSubmeshes.Add(submeshMaterials[arrayIndex]);
-            return materialsForSubmeshes;
+            foreach (int index in indices) result.Add(used[index]);
+            return result;
         }
 
         #endregion

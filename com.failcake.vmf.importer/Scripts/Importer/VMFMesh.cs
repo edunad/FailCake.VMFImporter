@@ -16,9 +16,7 @@ namespace FailCake.VMF
 
     internal static class VMFMesh
     {
-        public static Matrix4x4 GetDefaultTransform() {
-            // VMF to Unity coordinate system conversion
-            // VMF: Z-up, right-handed -> Unity: Y-up, left-handed
+        public static Matrix4x4 GetTransform() {
             return Matrix4x4.TRS(
                 Vector3.zero,
                 Quaternion.Euler(-90, 0, 180),
@@ -26,126 +24,115 @@ namespace FailCake.VMF
             );
         }
 
-        public static Mesh GenerateMeshWithSharedTextures(Dictionary<string, List<VMFSide>> materialGroups, Dictionary<string, TextureArrayInfo> sharedTextureArrays) {
-            if (materialGroups is not { Count: > 0 })
+        public static Mesh GenerateMesh(Dictionary<string, List<VMFSide>> groups, Dictionary<string, TextureArrayInfo> textures) {
+            if (groups is not { Count: > 0 })
             {
-                Debug.LogWarning("No material groups provided for mesh generation with shared textures");
+                Debug.LogWarning("No materials to generate the mesh");
                 return null;
             }
 
-            return VMFMesh.GenerateMeshWithTextureArrays(materialGroups, sharedTextureArrays);
+            Dictionary<int, List<VMFSide>> submeshes = new Dictionary<int, List<VMFSide>>();
+
+            // Process materials --------------------------------
+            if (textures?.Count > 0)
+                foreach (KeyValuePair<string, List<VMFSide>> entry in groups)
+                {
+                    string name = entry.Key;
+                    if (!textures.TryGetValue(name, out TextureArrayInfo info))
+                    {
+                        Debug.LogWarning($"Material '{name}' has no texture, skipping");
+                        continue;
+                    }
+
+                    int index = info.arrayIndex;
+                    if (!submeshes.TryGetValue(index, out List<VMFSide> sides))
+                    {
+                        sides = new List<VMFSide>();
+                        submeshes[index] = sides;
+                    }
+
+                    foreach (VMFSide side in entry.Value){
+                        if (side == null) continue;
+
+                        side.textureIndex = info.textureIndex;
+                        side.materialIndex = info.arrayIndex;
+                        sides.Add(side);
+                    }
+                }
+            else
+            {
+                submeshes[0] = new List<VMFSide>();
+
+                foreach (KeyValuePair<string, List<VMFSide>> entry in groups)
+                    if (entry.Value != null)
+                        submeshes[0].AddRange(entry.Value);
+            }
+            // -------------
+
+            if (submeshes.Count == 0)
+            {
+                Debug.LogWarning("No submeshes created");
+                return null;
+            }
+
+            return VMFMesh.CombineMeshes(submeshes);
         }
 
         #region PRIVATE
 
-        private static Mesh GenerateMeshWithTextureArrays(Dictionary<string, List<VMFSide>> materialGroups, Dictionary<string, TextureArrayInfo> textureArrayMappings) {
-            if (materialGroups is not { Count: > 0 })
+        private static Mesh CombineMeshes(Dictionary<int, List<VMFSide>> submeshes) {
+            List<CombineInstance> instances = new List<CombineInstance>();
+            List<int> indices = new List<int>(submeshes.Keys);
+            indices.Sort();
+
+            Matrix4x4 transform = VMFMesh.GetTransform();
+
+            foreach (int index in indices)
             {
-                Debug.LogWarning("No material groups provided for mesh generation");
-                return null;
-            }
-
-            Dictionary<int, List<VMFSide>> submeshGroups = new Dictionary<int, List<VMFSide>>();
-
-            // Process materials with texture array mappings
-            if (textureArrayMappings?.Count > 0)
-                foreach (KeyValuePair<string, List<VMFSide>> materialEntry in materialGroups)
-                {
-                    string materialName = materialEntry.Key;
-                    if (!textureArrayMappings.TryGetValue(materialName, out TextureArrayInfo info))
-                    {
-                        Debug.LogWarning($"No texture array mapping for material: {materialName}, skipping");
-                        continue;
-                    }
-
-                    int materialIndex = info.ArrayIndex;
-                    if (!submeshGroups.TryGetValue(materialIndex, out List<VMFSide> sides))
-                    {
-                        sides = new List<VMFSide>();
-                        submeshGroups[materialIndex] = sides;
-                    }
-
-                    // Set texture indices for each side
-                    foreach (VMFSide side in materialEntry.Value)
-                        if (side != null)
-                        {
-                            side.textureIndex = info.TextureIndex;
-                            side.materialIndex = info.ArrayIndex;
-                            sides.Add(side);
-                        }
-                }
-            else
-            {
-                // Fallback: combine all materials into single submesh
-                submeshGroups[0] = new List<VMFSide>();
-                foreach (KeyValuePair<string, List<VMFSide>> materialEntry in materialGroups)
-                    if (materialEntry.Value != null)
-                        submeshGroups[0].AddRange(materialEntry.Value);
-            }
-
-            if (submeshGroups.Count == 0)
-            {
-                Debug.LogWarning("No submeshes created from material groups");
-                return null;
-            }
-
-            return VMFMesh.CreateCombinedMesh(submeshGroups);
-        }
-
-        private static Mesh CreateCombinedMesh(Dictionary<int, List<VMFSide>> submeshGroups) {
-            List<CombineInstance> combineInstances = new List<CombineInstance>();
-            List<int> materialIndices = new List<int>(submeshGroups.Keys);
-            materialIndices.Sort();
-
-            Matrix4x4 transform = VMFMesh.GetDefaultTransform();
-
-            foreach (int materialIndex in materialIndices)
-            {
-                List<VMFSide> sides = submeshGroups[materialIndex];
+                List<VMFSide> sides = submeshes[index];
                 if (sides is not { Count: > 0 })
                 {
-                    Debug.LogWarning($"No sides found for material index: {materialIndex}");
+                    Debug.LogWarning($"Material #{index} has no sides");
                     continue;
                 }
 
                 try
                 {
-                    Mesh submesh = VMFMesh.CreateSubmeshWithTextureIndices(sides);
-                    if (submesh?.vertexCount > 0)
-                        combineInstances.Add(new CombineInstance {
+                    Mesh submesh = VMFMesh.CreateSubmesh(sides);
+
+                    if (submesh?.vertexCount > 0) {
+                        instances.Add(new CombineInstance {
                             mesh = submesh,
                             transform = transform
                         });
-                    else
-                        Debug.LogWarning($"Invalid submesh created for material index: {materialIndex}");
+                    } else
+                        Debug.LogWarning($"Invalid submesh on material #{index}");
                 }
                 catch (Exception ex)
                 {
-                    Debug.LogError($"Error creating submesh for material index {materialIndex}: {ex.Message}");
+                    Debug.LogError($"Error creating submesh on material #{index}: {ex.Message}");
                 }
             }
 
-            if (combineInstances.Count == 0)
+            if (instances.Count == 0)
             {
-                Debug.LogWarning("No valid submeshes available for combining");
+                Debug.LogWarning("No submeshes to combine");
                 return null;
             }
 
             try
             {
-                Mesh combinedMesh = new Mesh {
+                Mesh combined = new Mesh {
                     name = "vmf_combined_mesh",
                     indexFormat = IndexFormat.UInt32
                 };
 
-                combinedMesh.CombineMeshes(combineInstances.ToArray(), false, true);
-                combinedMesh.RecalculateBounds();
-                combinedMesh.Optimize();
+                combined.CombineMeshes(instances.ToArray(), false, true);
+                combined.RecalculateBounds();
+                combined.Optimize();
 
-                // Apply mesh compression for better performance
-                MeshUtility.SetMeshCompression(combinedMesh, ModelImporterMeshCompression.High);
-
-                return combinedMesh;
+                MeshUtility.SetMeshCompression(combined, ModelImporterMeshCompression.High);
+                return combined;
             }
             catch (Exception ex)
             {
@@ -154,7 +141,7 @@ namespace FailCake.VMF
             }
         }
 
-        private static Mesh CreateSubmeshWithTextureIndices(List<VMFSide> sides) {
+        private static Mesh CreateSubmesh(List<VMFSide> sides) {
             if (sides is not { Count: > 0 }) return null;
 
             List<Vector3> vertices = new List<Vector3>();
@@ -162,36 +149,33 @@ namespace FailCake.VMF
             List<Vector4> uvs = new List<Vector4>();
             List<int> triangles = new List<int>();
 
-            int baseVertexIndex = 0;
+            int offset = 0;
             foreach (VMFSide side in sides)
             {
                 if (side?.vertices == null || side.vertices.Count < 3)
                 {
-                    Debug.LogWarning($"Side has insufficient vertices (< 3): {side?.material ?? "unknown"}");
+                    Debug.LogWarning($"Side '{side?.material ?? "unknown"}' needs at least 3 vertices, skipping");
                     continue;
                 }
 
                 try
                 {
-                    // Add vertices for this side
-                    foreach (Vertex vert in side.vertices)
-                        if (vert != null)
-                        {
-                            vertices.Add(vert.position);
-                            normals.Add(vert.normal);
-                            // Pack material and texture indices into UV.zw components
-                            uvs.Add(new Vector4(vert.uv.x, vert.uv.y, side.materialIndex, side.textureIndex));
-                        }
+                    foreach (Vertex vert in side.vertices){
+                        if (vert == null) continue;
 
-                    // Add triangles for this side
-                    List<int> sideTriangles = side.GetTriangles();
-                    foreach (int triIndex in sideTriangles) triangles.Add(baseVertexIndex + triIndex);
+                        vertices.Add(vert.position);
+                        normals.Add(vert.normal);
+                        uvs.Add(new Vector4(vert.uv.x, vert.uv.y, side.materialIndex, side.textureIndex));
+                    }
 
-                    baseVertexIndex = vertices.Count;
+                    List<int> indices = side.GetTriangles();
+                    foreach (int index in indices) triangles.Add(offset + index);
+
+                    offset = vertices.Count;
                 }
                 catch (Exception ex)
                 {
-                    Debug.LogError($"Error processing side {side?.material ?? "unknown"}: {ex.Message}");
+                    Debug.LogError($"Error adding side '{side?.material ?? "unknown"}': {ex.Message}");
                 }
             }
 

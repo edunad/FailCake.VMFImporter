@@ -10,135 +10,129 @@ using UnityEngine;
 
 namespace FailCake.VMF
 {
-#if UNITY_EDITOR
+    #if UNITY_EDITOR
     internal class VMFSolid
     {
-        public string ID;
-        public List<VMFSide> sides = new();
+        public string id;
+        public List<VMFSide> sides = new List<VMFSide>();
 
-        public bool AddSides(VMFDataBlock solidDataBlock, bool generateTextures)
-        {
-            if (solidDataBlock == null)
+        public bool AddSides(VMFDataBlock block, bool generateTextures) {
+            if (block == null)
             {
-                Debug.LogWarning($"Null solid data block provided for solid {ID}");
+                Debug.LogWarning($"Solid '{this.id}' has no data");
                 return false;
             }
 
-            var dataSides = solidDataBlock.GetAllBlocks("side");
-            if (dataSides.Length == 0)
+            VMFDataBlock[] blocks = block.GetBlocks("side");
+            if (blocks.Length == 0)
             {
-                Debug.LogWarning($"No sides found in solid {ID}");
+                Debug.LogWarning($"Solid '{this.id}' has no sides");
                 return false;
             }
 
             // DISPLACEMENT
-            var hasDisplacement = dataSides.Any(side => side.GetSingle("dispinfo") != null);
+            bool hasDisplacement = blocks.Any(side => side.Get("dispinfo") != null);
             // ------------
 
-            foreach (var sideBlock in dataSides) ProcessSide(sideBlock, hasDisplacement, generateTextures);
+            foreach (VMFDataBlock side in blocks) this.AddSide(side, hasDisplacement, generateTextures);
 
-            return sides.Count > 0;
+            return this.sides.Count > 0;
         }
 
-        private void ProcessSide(VMFDataBlock sideBlock, bool hasDisplacement, bool generateTextures)
-        {
+        private void AddSide(VMFDataBlock block, bool hasDisplacement, bool generateTextures) {
             try
             {
-                var isDisplacementSide = sideBlock.GetSingle("dispinfo") != null;
-                if (hasDisplacement && !isDisplacementSide) return;
+                bool isDisplacement = block.Get("dispinfo") != null;
+                if (hasDisplacement && !isDisplacement) return;
 
-                var material = sideBlock.GetSingle("material") as string;
+                string material = block.Get("material") as string;
                 if (string.IsNullOrEmpty(material))
                 {
-                    Debug.LogWarning($"Material missing on side in solid {ID}");
+                    Debug.LogWarning($"Missing side material on solid '{this.id}'");
                     return;
                 }
 
-                var isTool = VMFImporter.Settings.removeToolTextures && material.ToLower().StartsWith("tools/");
+                bool isTool = VMFImporter.Settings.removeToolTextures && material.ToLower().StartsWith("tools/");
 
                 Texture2D texture = null;
-                if (generateTextures && !isTool) texture = VMFTextures.GetVMFTextureByName(material);
+                if (generateTextures && !isTool) texture = VMFTextures.GetTexture(material);
 
-                var newSide = new VMFSide
+                VMFSide side = new VMFSide
                 {
-                    isDisplacement = isDisplacementSide,
+                    isDisplacement = isDisplacement,
                     isTool = isTool,
                     material = material
                 };
 
-                var uaxisStr = sideBlock.GetSingle("uaxis") as string;
-                var vaxisStr = sideBlock.GetSingle("vaxis") as string;
+                string uStr = block.Get("uaxis") as string;
+                string vStr = block.Get("vaxis") as string;
 
-                if (string.IsNullOrEmpty(uaxisStr) || string.IsNullOrEmpty(vaxisStr))
+                if (string.IsNullOrEmpty(uStr) || string.IsNullOrEmpty(vStr))
                 {
                     if (!isTool)
                     {
-                        Debug.LogWarning($"UV axes missing for side in solid {ID}");
+                        Debug.LogWarning($"Missing side UV axes on solid '{this.id}'");
                         return;
                     }
 
-                    uaxisStr = "[1 0 0 0] 1";
-                    vaxisStr = "[0 1 0 0] 1";
+                    uStr = "[1 0 0 0] 1";
+                    vStr = "[0 1 0 0] 1";
                 }
 
-                var uAxis = new ParsedAxis(uaxisStr);
-                var vAxis = new ParsedAxis(vaxisStr);
+                ParsedAxis uAxis = new ParsedAxis(uStr);
+                ParsedAxis vAxis = new ParsedAxis(vStr);
 
-                var textureSize = new Vector2(texture?.width ?? 1, texture?.height ?? 1);
+                Vector2 size = new Vector2(texture?.width ?? 1, texture?.height ?? 1);
 
-                var vertices = GetVerticesFromSide(sideBlock);
+                string[] vertices = this.GetVertices(block);
                 if (vertices == null || vertices.Length < 3)
                 {
-                    Debug.LogWarning($"Insufficient vertices for side in solid {ID}");
+                    Debug.LogWarning($"Side needs at least 3 vertices on solid '{this.id}'");
                     return;
                 }
 
-                if (isDisplacementSide)
+                if (isDisplacement)
                 {
-                    var displacementData = sideBlock.GetSingle("dispinfo") as VMFDataBlock;
-                    ParseDisplacement(displacementData, ref newSide, vertices, uAxis, vAxis, textureSize);
+                    VMFDataBlock disp = block.Get("dispinfo") as VMFDataBlock;
+                    this.ParseDisplacement(disp, ref side, vertices, uAxis, vAxis, size);
                 }
                 else
                 {
-                    GenerateBlockSide(ref newSide, vertices, uAxis, vAxis, textureSize);
+                    this.AddFace(ref side, vertices, uAxis, vAxis, size);
                 }
 
-                if (newSide.vertices?.Count > 0)
+                if (side.vertices?.Count > 0)
                 {
-                    sides.Add(newSide);
+                    this.sides.Add(side);
                     return;
                 }
 
-                Debug.LogWarning($"No vertices generated for side in solid {ID}");
+                Debug.LogWarning($"Side has no vertices on solid '{this.id}'");
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error processing side in solid {ID}: {ex.Message}");
+                Debug.LogError($"Error adding side on solid '{this.id}': {ex.Message}");
             }
         }
 
-        private string[] GetVerticesFromSide(VMFDataBlock side)
-        {
-            if (side == null) throw new ArgumentNullException(nameof(side), $"Side data block is null for solid {ID}");
+        private string[] GetVertices(VMFDataBlock side) {
+            if (side == null) throw new UnityException($"Side has no data on solid '{this.id}'");
 
-            var vertDataBlock = side.GetSingle("vertices_plus") as VMFDataBlock;
-            if (vertDataBlock == null)
-                throw new InvalidOperationException($"Malformed side in solid {ID}: vertices_plus block is missing");
+            VMFDataBlock block = side.Get("vertices_plus") as VMFDataBlock;
+            if (block == null)
+                throw new UnityException($"Invalid side on solid '{this.id}'! Missing 'vertices_plus', not a hammer++ map?");
 
-            var vertices = vertDataBlock.GetAllString("v");
+            string[] vertices = block.GetStrings("v");
             if (vertices == null || vertices.Length == 0)
-                throw new InvalidOperationException(
-                    $"Malformed side in solid {ID}: no vertex data found in vertices_plus block");
+                throw new UnityException($"Invalid side on solid '{this.id}'! 'vertices_plus' is empty");
 
             return vertices;
         }
 
-        private void GenerateBlockSide(ref VMFSide newSide, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis,
-            Vector2 textureSize)
-        {
-            if (newSide == null || vertices == null || vertices.Length < 3)
+        private void AddFace(ref VMFSide side, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis, Vector2 size) {
+            if (side == null || vertices == null || vertices.Length < 3)
             {
-                Debug.LogError($"Invalid parameters for side generation in solid {ID}");
+                Debug.LogError($"Invalid side on solid '{this.id}'");
                 return;
             }
 
@@ -147,112 +141,107 @@ namespace FailCake.VMF
                 switch (vertices.Length)
                 {
                     case 3:
-                        GenerateTriangle(ref newSide, vertices, uAxis, vAxis, textureSize);
+                        this.AddTriangle(ref side, vertices, uAxis, vAxis, size);
                         break;
 
                     case 4:
-                        GenerateQuad(ref newSide, vertices, uAxis, vAxis, textureSize);
+                        this.AddQuad(ref side, vertices, uAxis, vAxis, size);
                         break;
 
                     default:
                         if (vertices.Length >= 5)
-                            GeneratePolygon(ref newSide, vertices, uAxis, vAxis, textureSize);
+                            this.AddPolygon(ref side, vertices, uAxis, vAxis, size);
                         else
-                            Debug.LogError($"Invalid vertex count ({vertices.Length}) for side in solid {ID}");
+                            Debug.LogError($"Invalid side on solid '{this.id}', got {vertices.Length} vertices");
                         break;
                 }
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error generating block side for solid {ID}: {ex.Message}");
+                Debug.LogError($"Error adding face on solid '{this.id}': {ex.Message}");
             }
         }
 
-        private void GenerateTriangle(ref VMFSide newSide, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis,
-            Vector2 textureSize)
-        {
+        private void AddTriangle(ref VMFSide side, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis, Vector2 size) {
             try
             {
-                var a = VMFUtils.ParseVector(vertices[0]);
-                var b = VMFUtils.ParseVector(vertices[1]);
-                var c = VMFUtils.ParseVector(vertices[2]);
+                Vector3 a = VMFUtils.ParseVector(vertices[0]);
+                Vector3 b = VMFUtils.ParseVector(vertices[1]);
+                Vector3 c = VMFUtils.ParseVector(vertices[2]);
 
-                var aUV = CalculateUV(a, uAxis, vAxis, textureSize);
-                var bUV = CalculateUV(b, uAxis, vAxis, textureSize);
-                var cUV = CalculateUV(c, uAxis, vAxis, textureSize);
+                Vector2 aUV = VMFSolid.GetUV(a, uAxis, vAxis, size);
+                Vector2 bUV = VMFSolid.GetUV(b, uAxis, vAxis, size);
+                Vector2 cUV = VMFSolid.GetUV(c, uAxis, vAxis, size);
 
-                var cross = Vector3.Cross(c - a, b - a);
-                var normal = cross.sqrMagnitude > 0.000001f ? cross.normalized : Vector3.up;
+                Vector3 cross = Vector3.Cross(c - a, b - a);
+                Vector3 normal = cross.sqrMagnitude > 0.000001F ? cross.normalized : Vector3.up;
 
-                newSide.AddVertice(a, normal, aUV);
-                newSide.AddVertice(b, normal, bUV);
-                newSide.AddVertice(c, normal, cUV);
+                side.AddVertice(a, normal, aUV);
+                side.AddVertice(b, normal, bUV);
+                side.AddVertice(c, normal, cUV);
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error generating triangle for solid {ID}: {ex.Message}");
+                Debug.LogError($"Error adding triangle on solid '{this.id}': {ex.Message}");
             }
         }
 
-        private void GenerateQuad(ref VMFSide newSide, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis,
-            Vector2 textureSize)
-        {
+        private void AddQuad(ref VMFSide side, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis, Vector2 size) {
             try
             {
-                var a = VMFUtils.ParseVector(vertices[0]);
-                var b = VMFUtils.ParseVector(vertices[1]);
-                var c = VMFUtils.ParseVector(vertices[2]);
-                var d = VMFUtils.ParseVector(vertices[3]);
+                Vector3 a = VMFUtils.ParseVector(vertices[0]);
+                Vector3 b = VMFUtils.ParseVector(vertices[1]);
+                Vector3 c = VMFUtils.ParseVector(vertices[2]);
+                Vector3 d = VMFUtils.ParseVector(vertices[3]);
 
-                var aUV = CalculateUV(a, uAxis, vAxis, textureSize);
-                var bUV = CalculateUV(b, uAxis, vAxis, textureSize);
-                var cUV = CalculateUV(c, uAxis, vAxis, textureSize);
-                var dUV = CalculateUV(d, uAxis, vAxis, textureSize);
+                Vector2 aUV = VMFSolid.GetUV(a, uAxis, vAxis, size);
+                Vector2 bUV = VMFSolid.GetUV(b, uAxis, vAxis, size);
+                Vector2 cUV = VMFSolid.GetUV(c, uAxis, vAxis, size);
+                Vector2 dUV = VMFSolid.GetUV(d, uAxis, vAxis, size);
 
-                var cross = Vector3.Cross(d - a, b - a);
+                Vector3 cross = Vector3.Cross(d - a, b - a);
                 Vector3 normal;
-                if (cross.sqrMagnitude > 0.000001f)
+
+                if (cross.sqrMagnitude > 0.000001F)
                 {
                     normal = cross.normalized;
                 }
                 else
                 {
                     cross = Vector3.Cross(c - a, b - a);
-                    normal = cross.sqrMagnitude > 0.000001f ? cross.normalized : Vector3.up;
+                    normal = cross.sqrMagnitude > 0.000001F ? cross.normalized : Vector3.up;
                 }
 
-                newSide.AddVertice(a, normal, aUV);
-                newSide.AddVertice(b, normal, bUV);
-                newSide.AddVertice(c, normal, cUV);
+                side.AddVertice(a, normal, aUV);
+                side.AddVertice(b, normal, bUV);
+                side.AddVertice(c, normal, cUV);
 
-                newSide.AddVertice(a, normal, aUV);
-                newSide.AddVertice(c, normal, cUV);
-                newSide.AddVertice(d, normal, dUV);
+                side.AddVertice(a, normal, aUV);
+                side.AddVertice(c, normal, cUV);
+                side.AddVertice(d, normal, dUV);
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error generating quad for solid {ID}: {ex.Message}");
+                Debug.LogError($"Error adding quad on solid '{this.id}': {ex.Message}");
             }
         }
 
-        private void GeneratePolygon(ref VMFSide newSide, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis,
-            Vector2 textureSize)
-        {
+        private void AddPolygon(ref VMFSide side, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis, Vector2 size) {
             try
             {
                 if (vertices.Length < 5) return;
 
-                var firstVertex = VMFUtils.ParseVector(vertices[0]);
-                var firstUV = CalculateUV(firstVertex, uAxis, vAxis, textureSize);
+                Vector3 first = VMFUtils.ParseVector(vertices[0]);
+                Vector2 firstUV = VMFSolid.GetUV(first, uAxis, vAxis, size);
 
-                var a = firstVertex;
-                var b = VMFUtils.ParseVector(vertices[1]);
-                var c = VMFUtils.ParseVector(vertices[2]);
+                Vector3 a = first;
+                Vector3 b = VMFUtils.ParseVector(vertices[1]);
+                Vector3 c = VMFUtils.ParseVector(vertices[2]);
 
-                var cross = Vector3.Cross(c - a, b - a);
+                Vector3 cross = Vector3.Cross(c - a, b - a);
                 Vector3 normal;
 
-                if (cross.sqrMagnitude > 0.000001f)
+                if (cross.sqrMagnitude > 0.000001F)
                 {
                     normal = cross.normalized;
                 }
@@ -260,107 +249,101 @@ namespace FailCake.VMF
                 {
                     if (vertices.Length >= 4)
                     {
-                        var d = VMFUtils.ParseVector(vertices[3]);
+                        Vector3 d = VMFUtils.ParseVector(vertices[3]);
                         cross = Vector3.Cross(d - a, c - a);
                     }
 
-                    normal = cross.sqrMagnitude > 0.000001f ? cross.normalized : Vector3.up;
+                    normal = cross.sqrMagnitude > 0.000001F ? cross.normalized : Vector3.up;
                 }
 
-                for (var i = 1; i < vertices.Length - 1; i++)
+                for (int i = 1; i < vertices.Length - 1; i++)
                     try
                     {
-                        var vertB = VMFUtils.ParseVector(vertices[i]);
-                        var vertC = VMFUtils.ParseVector(vertices[i + 1]);
+                        Vector3 vertB = VMFUtils.ParseVector(vertices[i]);
+                        Vector3 vertC = VMFUtils.ParseVector(vertices[i + 1]);
 
-                        var bUV = CalculateUV(vertB, uAxis, vAxis, textureSize);
-                        var cUV = CalculateUV(vertC, uAxis, vAxis, textureSize);
+                        Vector2 bUV = VMFSolid.GetUV(vertB, uAxis, vAxis, size);
+                        Vector2 cUV = VMFSolid.GetUV(vertC, uAxis, vAxis, size);
 
-                        newSide.AddVertice(firstVertex, normal, firstUV);
-                        newSide.AddVertice(vertB, normal, bUV);
-                        newSide.AddVertice(vertC, normal, cUV);
+                        side.AddVertice(first, normal, firstUV);
+                        side.AddVertice(vertB, normal, bUV);
+                        side.AddVertice(vertC, normal, cUV);
                     }
                     catch (Exception ex)
                     {
-                        Debug.LogError($"Error processing triangle {i} in polygon for solid {ID}: {ex.Message}");
+                        Debug.LogError($"Error adding polygon triangle #{i} on solid '{this.id}': {ex.Message}");
                     }
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Error generating polygon for solid {ID}: {ex.Message}");
+                Debug.LogError($"Error adding polygon on solid '{this.id}': {ex.Message}");
             }
         }
 
-        private void ParseDisplacement(VMFDataBlock displacementData, ref VMFSide newSide, string[] rawVerts,
-            in ParsedAxis uAxis, in ParsedAxis vAxis, Vector2 textureSize)
-        {
-            if (rawVerts.Length != 4)
+        private void ParseDisplacement(VMFDataBlock disp, ref VMFSide side, string[] vertices, in ParsedAxis uAxis, in ParsedAxis vAxis, Vector2 size) { // Aka dark magic area
+            if (vertices.Length != 4)
             {
-                Debug.LogError($"Malformed side in solid {ID}, displacement requires exactly 4 vertices");
+                Debug.LogError($"Invalid displacement on solid '{this.id}'! Needs 4 vertices, got {vertices.Length}");
                 return;
             }
 
-            if (!int.TryParse(displacementData.GetSingle("power") as string, out var power) || power < 2 || power > 4)
+            if (!int.TryParse(disp.Get("power") as string, out int power) || power < 2 || power > 4)
             {
-                Debug.LogError($"Invalid displacement power in solid {ID}");
+                Debug.LogError($"Invalid displacement on solid '{this.id}'! Power must be between 2 and 4");
                 return;
             }
 
-            var resolution = (1 << power) + 1;
+            int resolution = (1 << power) + 1;
 
-            var startPosition = Vector3.zero;
-            if (displacementData.GetSingle("startposition") is string startPosStr)
-                startPosition = VMFUtils.ParseVector(startPosStr);
+            Vector3 start = Vector3.zero;
+            if (disp.Get("startposition") is string startStr) start = VMFUtils.ParseVector(startStr);
 
-            var elevation = 0f;
-            if (displacementData.GetSingle("elevation") is string elevStr) float.TryParse(elevStr, out elevation);
+            float elevation = 0F;
+            if (disp.Get("elevation") is string elevStr) float.TryParse(elevStr, out elevation);
 
-            var subdiv = false;
-            if (displacementData.GetSingle("subdiv") is string subdivStr) subdiv = subdivStr == "1";
+            bool subdiv = false;
+            if (disp.Get("subdiv") is string subdivStr) subdiv = subdivStr == "1";
 
-            var normals = StringArrayToFloatParts(
-                (displacementData.GetSingle("normals") as VMFDataBlock)?.GetAll<string>());
+            float[][] normals = this.ParseFloats((disp.Get("normals") as VMFDataBlock)?.GetAll<string>());
 
-            var distances = StringArrayToFloatParts(
-                (displacementData.GetSingle("distances") as VMFDataBlock)?.GetAll<string>());
+            float[][] distances = this.ParseFloats((disp.Get("distances") as VMFDataBlock)?.GetAll<string>());
 
-            var offsets = StringArrayToFloatParts(
-                (displacementData.GetSingle("offsets") as VMFDataBlock)?.GetAll<string>());
+            float[][] offsets = this.ParseFloats((disp.Get("offsets") as VMFDataBlock)?.GetAll<string>());
 
             float[][] offsetNormals = null;
-            if (displacementData.GetSingle("offset_normals") is VMFDataBlock offsetNormalsBlock)
-                offsetNormals = StringArrayToFloatParts(offsetNormalsBlock.GetAll<string>());
+            if (disp.Get("offset_normals") is VMFDataBlock block) offsetNormals = this.ParseFloats(block.GetAll<string>());
 
             if (normals.Length != resolution || distances.Length != resolution || offsets.Length != resolution)
             {
-                Debug.LogError($"Displacement data in solid {ID} does not match expected resolution {resolution}");
+                Debug.LogError($"Invalid displacement on solid '{this.id}'! Expected {resolution} rows, got {normals.Length} normals, {distances.Length} distances, {offsets.Length} offsets");
                 return;
             }
 
-            var topLeft = VMFUtils.ParseVector(rawVerts[0]);
-            var topRight = VMFUtils.ParseVector(rawVerts[1]);
-            var bottomRight = VMFUtils.ParseVector(rawVerts[2]);
-            var bottomLeft = VMFUtils.ParseVector(rawVerts[3]);
+            Vector3 topLeft = VMFUtils.ParseVector(vertices[0]);
+            Vector3 topRight = VMFUtils.ParseVector(vertices[1]);
 
-            if (startPosition != Vector3.zero)
+            Vector3 bottomRight = VMFUtils.ParseVector(vertices[2]);
+            Vector3 bottomLeft = VMFUtils.ParseVector(vertices[3]);
+
+            if (start != Vector3.zero)
             {
                 Vector3[] corners = { bottomLeft, bottomRight, topRight, topLeft };
-                var minDist = float.MaxValue;
-                var startCornerIndex = 0;
+                float min = float.MaxValue;
+                int closest = 0;
 
-                for (var i = 0; i < 4; i++)
+                for (int i = 0; i < 4; i++)
                 {
-                    var dist = Vector3.SqrMagnitude(corners[i] - startPosition);
-                    if (!(dist < minDist)) continue;
+                    float dist = Vector3.SqrMagnitude(corners[i] - start);
+                    if (!(dist < min)) continue;
 
-                    minDist = dist;
-                    startCornerIndex = i;
+                    min = dist;
+                    closest = i;
                 }
 
-                if (startCornerIndex != 0)
+                if (closest != 0)
                 {
-                    var reordered = new Vector3[4];
-                    for (var i = 0; i < 4; i++) reordered[i] = corners[(startCornerIndex + i) % 4];
+                    Vector3[] reordered = new Vector3[4];
+                    for (int i = 0; i < 4; i++) reordered[i] = corners[(closest + i) % 4];
 
                     bottomLeft = reordered[0];
                     bottomRight = reordered[1];
@@ -369,164 +352,166 @@ namespace FailCake.VMF
                 }
             }
 
-            var faceNormal = Vector3.Cross(bottomLeft - topLeft, topRight - topLeft).normalized;
+            Vector3 faceNormal = Vector3.Cross(bottomLeft - topLeft, topRight - topLeft).normalized;
 
-            var grid = new Vector3[resolution, resolution];
-            var uvGrid = new Vector2[resolution, resolution];
+            Vector3[,] grid = new Vector3[resolution, resolution];
+            Vector2[,] uvGrid = new Vector2[resolution, resolution];
 
-            for (var y = 0; y < resolution; y++)
-            for (var x = 0; x < resolution; x++)
-            {
-                var u = x / (float)(resolution - 1);
-                var v = y / (float)(resolution - 1);
-
-                var origin = GetLerpedPoint(topLeft, topRight, bottomLeft, bottomRight, u, v);
-                var dispDirection = faceNormal;
-
-                if (y < normals.Length && x * 3 + 2 < normals[y].Length)
+            for (int y = 0; y < resolution; y++){
+                for (int x = 0; x < resolution; x++)
                 {
-                    dispDirection = new Vector3(
-                        normals[y][x * 3],
-                        normals[y][x * 3 + 1],
-                        normals[y][x * 3 + 2]
-                    );
+                    float u = x / (float)(resolution - 1);
+                    float v = y / (float)(resolution - 1);
 
-                    if (dispDirection.sqrMagnitude > 0.0001f) dispDirection.Normalize();
+                    Vector3 origin = this.LerpCorners(topLeft, topRight, bottomLeft, bottomRight, u, v);
+                    Vector3 dir = faceNormal;
+
+                    if (y < normals.Length && x * 3 + 2 < normals[y].Length)
+                    {
+                        dir = new Vector3(
+                            normals[y][x * 3],
+                            normals[y][x * 3 + 1],
+                            normals[y][x * 3 + 2]
+                        );
+
+                        if (dir.sqrMagnitude > 0.0001F) dir.Normalize();
+                    }
+
+                    float distance = 0F;
+                    if (y < distances.Length && x < distances[y].Length) distance = distances[y][x];
+
+                    Vector3 offset = Vector3.zero;
+                    if (y < offsets.Length && x * 3 + 2 < offsets[y].Length)
+                        offset = new Vector3(
+                            offsets[y][x * 3],
+                            offsets[y][x * 3 + 1],
+                            offsets[y][x * 3 + 2]
+                        );
+
+                    if (offsetNormals != null && y < offsetNormals.Length && x * 3 + 2 < offsetNormals[y].Length)
+                    {
+                        Vector3 offsetNormal = new Vector3(
+                            offsetNormals[y][x * 3],
+                            offsetNormals[y][x * 3 + 1],
+                            offsetNormals[y][x * 3 + 2]
+                        );
+                        offset += offsetNormal;
+                    }
+
+                    Vector3 pos = origin + dir * (distance + elevation) + offset;
+                    Vector2 uv = VMFSolid.GetUV(pos, uAxis, vAxis, size);
+
+                    grid[y, x] = pos;
+                    uvGrid[y, x] = uv;
                 }
-
-                var distance = 0f;
-                if (y < distances.Length && x < distances[y].Length) distance = distances[y][x];
-
-                var offset = Vector3.zero;
-                if (y < offsets.Length && x * 3 + 2 < offsets[y].Length)
-                    offset = new Vector3(
-                        offsets[y][x * 3],
-                        offsets[y][x * 3 + 1],
-                        offsets[y][x * 3 + 2]
-                    );
-
-                if (offsetNormals != null && y < offsetNormals.Length && x * 3 + 2 < offsetNormals[y].Length)
-                {
-                    var offsetNormal = new Vector3(
-                        offsetNormals[y][x * 3],
-                        offsetNormals[y][x * 3 + 1],
-                        offsetNormals[y][x * 3 + 2]
-                    );
-                    offset += offsetNormal;
-                }
-
-                var displacedVertex = origin + dispDirection * (distance + elevation) + offset;
-                var uv = CalculateUV(displacedVertex, uAxis, vAxis, textureSize);
-
-                grid[y, x] = displacedVertex;
-                uvGrid[y, x] = uv;
             }
 
-            var renderNormals = new Vector3[resolution, resolution];
-            for (var y = 0; y < resolution; y++)
-            for (var x = 0; x < resolution; x++)
-                renderNormals[y, x] = faceNormal;
+            Vector3[,] renderNormals = new Vector3[resolution, resolution];
+            for (int y = 0; y < resolution; y++){
+                for (int x = 0; x < resolution; x++){
+                    renderNormals[y, x] = faceNormal;
+                }
+            }
 
 
-            for (var y = 0; y < resolution - 1; y++)
-            for (var x = 0; x < resolution - 1; x++)
-            {
-                var v00 = grid[y, x];
-                var v10 = grid[y + 1, x];
-                var v01 = grid[y, x + 1];
-                var v11 = grid[y + 1, x + 1];
+            for (int y = 0; y < resolution - 1; y++) {
+                for (int x = 0; x < resolution - 1; x++) {
+                    Vector3 v00 = grid[y, x];
+                    Vector3 v10 = grid[y + 1, x];
+                    Vector3 v01 = grid[y, x + 1];
+                    Vector3 v11 = grid[y + 1, x + 1];
 
-                var n1 = Vector3.Cross(v01 - v00, v10 - v00).normalized;
-                var n2 = Vector3.Cross(v10 - v11, v01 - v11).normalized;
+                    Vector3 n1 = Vector3.Cross(v01 - v00, v10 - v00).normalized;
+                    Vector3 n2 = Vector3.Cross(v10 - v11, v01 - v11).normalized;
 
-                if (Vector3.Dot(n1, faceNormal) < 0) n1 = -n1;
-                if (Vector3.Dot(n2, faceNormal) < 0) n2 = -n2;
+                    if (Vector3.Dot(n1, faceNormal) < 0) n1 = -n1;
+                    if (Vector3.Dot(n2, faceNormal) < 0) n2 = -n2;
 
-                var avgNormal = (n1 + n2).normalized;
-                renderNormals[y, x] += n1;
-                renderNormals[y + 1, x] += avgNormal;
-                renderNormals[y, x + 1] += avgNormal;
-                renderNormals[y + 1, x + 1] += n2;
+                    Vector3 avgNormal = (n1 + n2).normalized;
+                    renderNormals[y, x] += n1;
+                    renderNormals[y + 1, x] += avgNormal;
+                    renderNormals[y, x + 1] += avgNormal;
+                    renderNormals[y + 1, x + 1] += n2;
+                }
             }
 
             // NORMALS
-            for (var y = 0; y < resolution; y++)
-            for (var x = 0; x < resolution; x++)
-                if (renderNormals[y, x].sqrMagnitude > 0.0001f)
-                    renderNormals[y, x].Normalize();
-                else
-                    renderNormals[y, x] = faceNormal;
+            for (int y = 0; y < resolution; y++) {
+                for (int x = 0; x < resolution; x++) {
+                    if (renderNormals[y, x].sqrMagnitude > 0.0001F)
+                        renderNormals[y, x].Normalize();
+                    else
+                        renderNormals[y, x] = faceNormal;
+                }
+            }
 
             // TRIANGLE GEN
-            for (var y = 0; y < resolution - 1; y++)
-            for (var x = 0; x < resolution - 1; x++)
-            {
-                var v00 = grid[y, x];
-                var v01 = grid[y, x + 1];
-                var v10 = grid[y + 1, x];
-                var v11 = grid[y + 1, x + 1];
+            for (int y = 0; y < resolution - 1; y++) {
+                for (int x = 0; x < resolution - 1; x++) {
+                    Vector3 v00 = grid[y, x];
+                    Vector3 v01 = grid[y, x + 1];
+                    Vector3 v10 = grid[y + 1, x];
+                    Vector3 v11 = grid[y + 1, x + 1];
 
-                var n00 = renderNormals[y, x];
-                var n01 = renderNormals[y, x + 1];
-                var n10 = renderNormals[y + 1, x];
-                var n11 = renderNormals[y + 1, x + 1];
+                    Vector3 n00 = renderNormals[y, x];
+                    Vector3 n01 = renderNormals[y, x + 1];
+                    Vector3 n10 = renderNormals[y + 1, x];
+                    Vector3 n11 = renderNormals[y + 1, x + 1];
 
-                if (subdiv) // Four
-                {
-                    var center = (v00 + v01 + v10 + v11) / 4f;
-                    var centerNormal = (n00 + n01 + n10 + n11).normalized;
-                    var centerUV = (uvGrid[y, x] + uvGrid[y, x + 1] +
-                                    uvGrid[y + 1, x] + uvGrid[y + 1, x + 1]) / 4f;
+                    if (subdiv) // Four
+                    {
+                        Vector3 center = (v00 + v01 + v10 + v11) / 4F;
+                        Vector3 centerNormal = (n00 + n01 + n10 + n11).normalized;
+                        Vector2 centerUV = (uvGrid[y, x] + uvGrid[y, x + 1] +
+                                        uvGrid[y + 1, x] + uvGrid[y + 1, x + 1]) / 4F;
 
-                    newSide.AddVertice(v00, n00, uvGrid[y, x]);
-                    newSide.AddVertice(v10, n10, uvGrid[y + 1, x]);
-                    newSide.AddVertice(center, centerNormal, centerUV);
+                        side.AddVertice(v00, n00, uvGrid[y, x]);
+                        side.AddVertice(v10, n10, uvGrid[y + 1, x]);
+                        side.AddVertice(center, centerNormal, centerUV);
 
-                    newSide.AddVertice(v10, n10, uvGrid[y + 1, x]);
-                    newSide.AddVertice(v11, n11, uvGrid[y + 1, x + 1]);
-                    newSide.AddVertice(center, centerNormal, centerUV);
+                        side.AddVertice(v10, n10, uvGrid[y + 1, x]);
+                        side.AddVertice(v11, n11, uvGrid[y + 1, x + 1]);
+                        side.AddVertice(center, centerNormal, centerUV);
 
-                    newSide.AddVertice(v11, n11, uvGrid[y + 1, x + 1]);
-                    newSide.AddVertice(v01, n01, uvGrid[y, x + 1]);
-                    newSide.AddVertice(center, centerNormal, centerUV);
+                        side.AddVertice(v11, n11, uvGrid[y + 1, x + 1]);
+                        side.AddVertice(v01, n01, uvGrid[y, x + 1]);
+                        side.AddVertice(center, centerNormal, centerUV);
 
-                    newSide.AddVertice(v01, n01, uvGrid[y, x + 1]);
-                    newSide.AddVertice(v00, n00, uvGrid[y, x]);
-                    newSide.AddVertice(center, centerNormal, centerUV);
-                }
-                else // Two
-                {
-                    newSide.AddVertice(v00, n00, uvGrid[y, x]);
-                    newSide.AddVertice(v10, n10, uvGrid[y + 1, x]);
-                    newSide.AddVertice(v01, n01, uvGrid[y, x + 1]);
+                        side.AddVertice(v01, n01, uvGrid[y, x + 1]);
+                        side.AddVertice(v00, n00, uvGrid[y, x]);
+                        side.AddVertice(center, centerNormal, centerUV);
+                    }
+                    else // Two
+                    {
+                        side.AddVertice(v00, n00, uvGrid[y, x]);
+                        side.AddVertice(v10, n10, uvGrid[y + 1, x]);
+                        side.AddVertice(v01, n01, uvGrid[y, x + 1]);
 
-                    newSide.AddVertice(v01, n01, uvGrid[y, x + 1]);
-                    newSide.AddVertice(v10, n10, uvGrid[y + 1, x]);
-                    newSide.AddVertice(v11, n11, uvGrid[y + 1, x + 1]);
+                        side.AddVertice(v01, n01, uvGrid[y, x + 1]);
+                        side.AddVertice(v10, n10, uvGrid[y + 1, x]);
+                        side.AddVertice(v11, n11, uvGrid[y + 1, x + 1]);
+                    }
                 }
             }
         }
 
-        private Vector3 GetLerpedPoint(Vector3 topLeft, Vector3 topRight, Vector3 bottomLeft,
-            Vector3 bottomRight, float u, float v)
-        {
-            var topEdge = Vector3.Lerp(topLeft, topRight, u);
-            var bottomEdge = Vector3.Lerp(bottomLeft, bottomRight, u);
+        private Vector3 LerpCorners(Vector3 topLeft, Vector3 topRight, Vector3 bottomLeft, Vector3 bottomRight, float u, float v) {
+            Vector3 top = Vector3.Lerp(topLeft, topRight, u);
+            Vector3 bottom = Vector3.Lerp(bottomLeft, bottomRight, u);
 
-            return Vector3.Lerp(bottomEdge, topEdge, v);
+            return Vector3.Lerp(bottom, top, v);
         }
 
-        private float[][] StringArrayToFloatParts(string[] rows)
-        {
+        private float[][] ParseFloats(string[] rows) {
             if (rows == null || rows.Length == 0) return Array.Empty<float[]>();
 
             return rows
                 .Select(row => row.Split(' ')
                     .Where(value => !string.IsNullOrWhiteSpace(value))
                     .Select(s =>
-                        float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var result)
-                            ? result
-                            : 0f)
+                        float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float val)
+                            ? val
+                            : 0F)
                     .ToArray())
                 .ToArray();
         }
@@ -537,29 +522,22 @@ namespace FailCake.VMF
             public readonly float translation;
             public readonly float scale;
 
-            public ParsedAxis(string axisString)
-            {
-                var data = VMFUtils.ParseAxis(axisString);
-                direction = new Vector3(data[0], data[1], data[2]);
-                translation = data[3];
-                scale = data[4];
+            public ParsedAxis(string axis) {
+                float[] data = VMFUtils.ParseAxis(axis);
+                this.direction = new Vector3(data[0], data[1], data[2]);
+                this.translation = data[3];
+                this.scale = data[4];
             }
         }
 
-        private static Vector2 CalculateUV(
-            Vector3 vertex,
-            in ParsedAxis uAxis,
-            in ParsedAxis vAxis,
-            Vector2 textureSize
-        )
-        {
-            var u = Vector3.Dot(vertex, uAxis.direction) / uAxis.scale + uAxis.translation;
-            var v = Vector3.Dot(vertex, vAxis.direction) / vAxis.scale + vAxis.translation;
+        private static Vector2 GetUV(Vector3 pos, in ParsedAxis uAxis, in ParsedAxis vAxis, Vector2 size) {
+            float u = Vector3.Dot(pos, uAxis.direction) / uAxis.scale + uAxis.translation;
+            float v = Vector3.Dot(pos, vAxis.direction) / vAxis.scale + vAxis.translation;
 
-            return new Vector2(u / textureSize.x, v / textureSize.y);
+            return new Vector2(u / size.x, v / size.y);
         }
     }
-#endif
+    #endif
 }
 
 /*# MIT License Copyright (c) 2026 FailCake
